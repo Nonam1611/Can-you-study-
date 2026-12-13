@@ -1,0 +1,8 @@
+{
+  "name": "EduQuest",
+  "description": "Nền tảng học tập khoa học tương tác theo lộ trình cho học sinh THPT, nâng cao và chuyên sâu — LEARN • PLAY • MASTER.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

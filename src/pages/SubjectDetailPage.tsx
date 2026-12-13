@@ -4,7 +4,11 @@ import { SubjectIcon, SubjectVisual } from '../components/SubjectVisual.tsx';
 import { Button } from '../components/ui/button.tsx';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card.tsx';
 import { apiRequest, ApiClientError } from '../lib/api.ts';
-import { DIFFICULTY_LABELS, getSubjectVisual } from '../lib/subjectAssets.ts';
+import {
+  DIFFICULTY_LABELS,
+  formatMinutesLabel,
+  resolveSubjectVisual,
+} from '../lib/subjectAssets.ts';
 import type { CourseDifficulty, CourseDTO, SubjectDTO } from '../shared/types.ts';
 
 interface SubjectDetailPageProps {
@@ -72,7 +76,7 @@ export function SubjectDetailPage({ slug, navigate }: SubjectDetailPageProps) {
     );
   }
 
-  const visual = getSubjectVisual(subject.slug);
+  const visual = resolveSubjectVisual(subject);
   const filteredCourses =
     difficultyFilter === 'ALL'
       ? courses
@@ -92,8 +96,11 @@ export function SubjectDetailPage({ slug, navigate }: SubjectDetailPageProps) {
       <section className="grid items-stretch gap-6 lg:grid-cols-12">
         <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-8 lg:col-span-8 dark:border-slate-800 dark:bg-slate-900">
           <div className="space-y-3">
-            <div className={`inline-flex items-center gap-2 text-xs font-medium ${visual.textAccent}`}>
-              <SubjectIcon slug={subject.slug} className="h-4 w-4" />
+            <div
+              className="inline-flex items-center gap-2 text-xs font-medium"
+              style={{ color: visual.accentHex }}
+            >
+              <SubjectIcon slug={subject.slug} iconKey={subject.iconKey} className="h-4 w-4" />
               <span>{subject.code}</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">{courses.length} khóa học</span>
@@ -134,7 +141,10 @@ export function SubjectDetailPage({ slug, navigate }: SubjectDetailPageProps) {
         <div className="overflow-hidden rounded-xl border border-slate-200 lg:col-span-4 dark:border-slate-800">
           <SubjectVisual
             slug={subject.slug}
+            iconKey={subject.iconKey}
+            imageUrl={visual.imageUrl}
             alt={`Minh họa khoa học môn ${subject.name}`}
+            loading="lazy"
             className="min-h-48 lg:h-full"
           />
         </div>
@@ -163,12 +173,20 @@ export function SubjectDetailPage({ slug, navigate }: SubjectDetailPageProps) {
                   <CardTitle className="mt-1 text-lg">{course.title}</CardTitle>
                 </CardHeader>
                 <CardContent className="flex flex-1 flex-col justify-between gap-4 px-6 pb-6">
-                  <p className="text-sm text-slate-600 dark:text-slate-400">
-                    {course.description}
-                  </p>
+                  <div className="space-y-2">
+                    <p className="text-sm text-slate-600 dark:text-slate-400">
+                      {course.description}
+                    </p>
+                    {course.tags && course.tags.length > 0 && (
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {course.tags.map((t) => `#${t.tag}`).join(' · ')}
+                      </p>
+                    )}
+                  </div>
                   <div className="flex items-center justify-between border-t border-slate-100 pt-4 dark:border-slate-800">
                     <span className="font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400">
-                      {course.unitCount ?? 0} chương · {course.lessonCount ?? 0} bài học
+                      {course.unitCount ?? 0} chương · {course.lessonCount ?? 0} bài ·{' '}
+                      {formatMinutesLabel(course.estimatedMinutes || 180)}
                     </span>
                     <Button size="sm" onClick={() => navigate(`/courses/${course.slug}`)}>
                       Xem lộ trình

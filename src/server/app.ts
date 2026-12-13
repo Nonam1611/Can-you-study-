@@ -1,24 +1,32 @@
 import express from 'express';
-import { COURSE_DIFFICULTIES } from '../shared/validation.ts';
 import {
   adminBootstrapClaimSchema,
   adminCourseCreateSchema,
   adminCourseUpdateSchema,
+  adminLearningPathCreateSchema,
+  adminLearningPathEdgeCreateSchema,
+  adminLearningPathNodeCreateSchema,
   adminLessonCreateSchema,
+  adminLessonPrerequisiteSchema,
   adminLessonUpdateSchema,
+  adminReorderSchema,
   adminRoleUpdateSchema,
+  adminSectionCreateSchema,
+  adminSectionUpdateSchema,
   adminSubjectCreateSchema,
   adminSubjectUpdateSchema,
   adminUnitCreateSchema,
   adminUnitUpdateSchema,
+  COURSE_DIFFICULTIES,
   enrollmentCreateSchema,
   googleAuthSchema,
   lessonAttemptSchema,
   loginSchema,
   profileUpdateSchema,
+  publicationTransitionSchema,
   registerSchema,
 } from '../shared/validation.ts';
-import type { CourseDifficulty } from '../shared/types.ts';
+import type { ContentVersionDTO, CourseDifficulty } from '../shared/types.ts';
 import type { EduQuestDatabase } from './db/database.ts';
 import { seedCurriculumIfEmpty } from './db/seed.ts';
 import {
@@ -34,11 +42,12 @@ import {
 } from './middleware/firebaseAdminVerifier.ts';
 import { createRateLimiter } from './middleware/rateLimiter.ts';
 import { CurriculumRepository } from './repositories/curriculumRepository.ts';
+import { LearningPathRepository } from './repositories/learningPathRepository.ts';
 import { LearningRepository } from './repositories/learningRepository.ts';
 import { UserRepository } from './repositories/userRepository.ts';
 import { AdminService } from './services/adminService.ts';
 import { AuthService } from './services/authService.ts';
-import { CurriculumService } from './services/curriculumService.ts';
+import { CurriculumCache, CurriculumService } from './services/curriculumService.ts';
 import { LearningService } from './services/learningService.ts';
 
 export interface CreateAppOptions {
@@ -59,17 +68,30 @@ export function createApiApp(options: CreateAppOptions) {
   const userRepo = new UserRepository(db);
   const curriculumRepo = new CurriculumRepository(db);
   const learningRepo = new LearningRepository(db);
+  const pathRepo = new LearningPathRepository(db);
+  const curriculumCache = new CurriculumCache(30_000);
 
   const authService = new AuthService(userRepo, firebaseVerifier);
-  const curriculumService = new CurriculumService(curriculumRepo, learningRepo);
-  const learningService = new LearningService(curriculumRepo, learningRepo);
-  const adminService = new AdminService(userRepo, curriculumRepo, learningRepo);
+  const curriculumService = new CurriculumService(
+    curriculumRepo,
+    learningRepo,
+    pathRepo,
+    curriculumCache,
+  );
+  const learningService = new LearningService(curriculumRepo, learningRepo, pathRepo);
+  const adminService = new AdminService(
+    userRepo,
+    curriculumRepo,
+    learningRepo,
+    pathRepo,
+    curriculumCache,
+  );
 
   const { authenticateOptional, requireAuth, requireRole } = createAuthMiddleware(userRepo);
 
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '256kb' }));
+  app.use(express.json({ limit: '512kb' }));
   app.use(authenticateOptional);
 
   const authRateLimiter = createRateLimiter({
@@ -214,7 +236,7 @@ export function createApiApp(options: CreateAppOptions) {
     }
   });
 
-  // Subjects & Courses routes
+  // Public Subject, Course & Learning Path routes
   app.get('/api/subjects', (_req, res) => {
     const subjects = curriculumService.listSubjects();
     res.json({ ok: true, data: { subjects } });
@@ -239,6 +261,12 @@ export function createApiApp(options: CreateAppOptions) {
         typeof req.query.difficulty === 'string' && req.query.difficulty.trim()
           ? req.query.difficulty.trim()
           : undefined;
+      const tag =
+        typeof req.query.tag === 'string' && req.query.tag.trim()
+          ? req.query.tag.trim()
+          : undefined;
+      const page = req.query.page ? Math.max(1, Number(req.query.page) || 1) : 1;
+      const limit = req.query.limit ? Math.min(100, Math.max(1, Number(req.query.limit) || 50)) : 50;
 
       let difficulty: CourseDifficulty | undefined;
       if (difficultyRaw) {
@@ -249,11 +277,11 @@ export function createApiApp(options: CreateAppOptions) {
       }
 
       const search = typeof req.query.search === 'string' ? req.query.search : undefined;
-      const courses = curriculumService.listCourses(
-        { subjectSlug, difficulty, search },
+      const result = curriculumService.listCoursesPaginated(
+        { subjectSlug, difficulty, search, tag, page, limit },
         req.authUser?.id,
       );
-      res.json({ ok: true, data: { courses } });
+      res.json({ ok: true, data: result });
     } catch (err) {
       next(err);
     }
@@ -263,6 +291,39 @@ export function createApiApp(options: CreateAppOptions) {
     try {
       const detail = curriculumService.getCourseDetail(req.params.slug, req.authUser?.id);
       res.json({ ok: true, data: detail });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/courses/:slug/curriculum', (req: AuthRequest, res, next) => {
+    try {
+      const data = curriculumService.getCourseCurriculum(req.params.slug, req.authUser?.id);
+      res.json({ ok: true, data });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/courses/:slug/learning-path', (req: AuthRequest, res, next) => {
+    try {
+      const learningPath = curriculumService.getCourseLearningPath(
+        req.params.slug,
+        req.authUser?.id,
+      );
+      res.json({ ok: true, data: { learningPath } });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/lessons/:lessonId/availability', (req: AuthRequest, res, next) => {
+    try {
+      const availability = curriculumService.getLessonAvailability(
+        req.params.lessonId,
+        req.authUser?.id,
+      );
+      res.json({ ok: true, data: availability });
     } catch (err) {
       next(err);
     }
@@ -287,6 +348,15 @@ export function createApiApp(options: CreateAppOptions) {
   app.get('/api/progress', requireAuth, (req: AuthRequest, res) => {
     const overview = learningService.getUserLearningOverview(req.authUser!.id);
     res.json({ ok: true, data: overview });
+  });
+
+  app.get('/api/progress/courses/:courseId', requireAuth, (req: AuthRequest, res, next) => {
+    try {
+      const data = learningService.getUserCourseProgress(req.authUser!.id, req.params.courseId);
+      res.json({ ok: true, data });
+    } catch (err) {
+      next(err);
+    }
   });
 
   app.post('/api/lessons/:lessonId/attempt', requireAuth, (req: AuthRequest, res, next) => {
@@ -350,10 +420,10 @@ export function createApiApp(options: CreateAppOptions) {
     '/api/admin/subjects',
     requireAuth,
     requireRole(['ADMIN']),
-    (req, res, next) => {
+    (req: AuthRequest, res, next) => {
       try {
         const input = adminSubjectCreateSchema.parse(req.body);
-        const subject = adminService.createSubject(input);
+        const subject = adminService.createSubject(req.authUser!.id, input);
         res.status(201).json({ ok: true, data: { subject } });
       } catch (err) {
         next(err);
@@ -365,10 +435,10 @@ export function createApiApp(options: CreateAppOptions) {
     '/api/admin/subjects/:id',
     requireAuth,
     requireRole(['ADMIN']),
-    (req, res, next) => {
+    (req: AuthRequest, res, next) => {
       try {
         const patch = adminSubjectUpdateSchema.parse(req.body);
-        const subject = adminService.updateSubject(req.params.id, patch);
+        const subject = adminService.updateSubject(req.authUser!.id, req.params.id, patch);
         res.json({ ok: true, data: { subject } });
       } catch (err) {
         next(err);
@@ -380,8 +450,11 @@ export function createApiApp(options: CreateAppOptions) {
     '/api/admin/courses',
     requireAuth,
     requireRole(['ADMIN', 'TEACHER']),
-    (_req, res) => {
-      res.json({ ok: true, data: { courses: adminService.listAllCourses() } });
+    (req, res) => {
+      const page = req.query.page ? Math.max(1, Number(req.query.page) || 1) : 1;
+      const limit = req.query.limit ? Math.min(100, Math.max(1, Number(req.query.limit) || 50)) : 50;
+      const result = adminService.listAllCoursesPaginated(page, limit);
+      res.json({ ok: true, data: result });
     },
   );
 
@@ -389,10 +462,14 @@ export function createApiApp(options: CreateAppOptions) {
     '/api/admin/courses',
     requireAuth,
     requireRole(['ADMIN', 'TEACHER']),
-    (req, res, next) => {
+    (req: AuthRequest, res, next) => {
       try {
         const input = adminCourseCreateSchema.parse(req.body);
-        const course = adminService.createCourse(input);
+        const course = adminService.createCourse(
+          req.authUser!.id,
+          req.authUser!.role,
+          input,
+        );
         res.status(201).json({ ok: true, data: { course } });
       } catch (err) {
         next(err);
@@ -404,10 +481,15 @@ export function createApiApp(options: CreateAppOptions) {
     '/api/admin/courses/:id',
     requireAuth,
     requireRole(['ADMIN', 'TEACHER']),
-    (req, res, next) => {
+    (req: AuthRequest, res, next) => {
       try {
         const patch = adminCourseUpdateSchema.parse(req.body);
-        const course = adminService.updateCourse(req.params.id, patch);
+        const course = adminService.updateCourse(
+          req.authUser!.id,
+          req.authUser!.role,
+          req.params.id,
+          patch,
+        );
         res.json({ ok: true, data: { course } });
       } catch (err) {
         next(err);
@@ -433,10 +515,10 @@ export function createApiApp(options: CreateAppOptions) {
     '/api/admin/units',
     requireAuth,
     requireRole(['ADMIN', 'TEACHER']),
-    (req, res, next) => {
+    (req: AuthRequest, res, next) => {
       try {
         const input = adminUnitCreateSchema.parse(req.body);
-        const unit = adminService.createUnit(input);
+        const unit = adminService.createUnit(req.authUser!.role, input);
         res.status(201).json({ ok: true, data: { unit } });
       } catch (err) {
         next(err);
@@ -448,11 +530,41 @@ export function createApiApp(options: CreateAppOptions) {
     '/api/admin/units/:id',
     requireAuth,
     requireRole(['ADMIN', 'TEACHER']),
-    (req, res, next) => {
+    (req: AuthRequest, res, next) => {
       try {
         const patch = adminUnitUpdateSchema.parse(req.body);
-        const unit = adminService.updateUnit(req.params.id, patch);
+        const unit = adminService.updateUnit(req.authUser!.role, req.params.id, patch);
         res.json({ ok: true, data: { unit } });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  app.post(
+    '/api/admin/sections',
+    requireAuth,
+    requireRole(['ADMIN', 'TEACHER']),
+    (req: AuthRequest, res, next) => {
+      try {
+        const input = adminSectionCreateSchema.parse(req.body);
+        const section = adminService.createSection(req.authUser!.role, input);
+        res.status(201).json({ ok: true, data: { section } });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  app.patch(
+    '/api/admin/sections/:id',
+    requireAuth,
+    requireRole(['ADMIN', 'TEACHER']),
+    (req: AuthRequest, res, next) => {
+      try {
+        const patch = adminSectionUpdateSchema.parse(req.body);
+        const section = adminService.updateSection(req.authUser!.role, req.params.id, patch);
+        res.json({ ok: true, data: { section } });
       } catch (err) {
         next(err);
       }
@@ -463,10 +575,14 @@ export function createApiApp(options: CreateAppOptions) {
     '/api/admin/lessons',
     requireAuth,
     requireRole(['ADMIN', 'TEACHER']),
-    (req, res, next) => {
+    (req: AuthRequest, res, next) => {
       try {
         const input = adminLessonCreateSchema.parse(req.body);
-        const lesson = adminService.createLesson(input);
+        const lesson = adminService.createLesson(
+          req.authUser!.id,
+          req.authUser!.role,
+          input,
+        );
         res.status(201).json({ ok: true, data: { lesson } });
       } catch (err) {
         next(err);
@@ -478,11 +594,202 @@ export function createApiApp(options: CreateAppOptions) {
     '/api/admin/lessons/:id',
     requireAuth,
     requireRole(['ADMIN', 'TEACHER']),
-    (req, res, next) => {
+    (req: AuthRequest, res, next) => {
       try {
         const patch = adminLessonUpdateSchema.parse(req.body);
-        const lesson = adminService.updateLesson(req.params.id, patch);
+        const lesson = adminService.updateLesson(
+          req.authUser!.id,
+          req.authUser!.role,
+          req.params.id,
+          patch,
+        );
         res.json({ ok: true, data: { lesson } });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  app.post(
+    '/api/admin/reorder',
+    requireAuth,
+    requireRole(['ADMIN', 'TEACHER']),
+    (req, res, next) => {
+      try {
+        const input = adminReorderSchema.parse(req.body);
+        adminService.reorderCurriculumItems(input);
+        res.json({ ok: true, data: { reordered: true } });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Lesson prerequisites (with DAG cycle rejection)
+  app.post(
+    '/api/admin/lessons/:lessonId/prerequisites',
+    requireAuth,
+    requireRole(['ADMIN', 'TEACHER']),
+    (req, res, next) => {
+      try {
+        const input = adminLessonPrerequisiteSchema.parse(req.body);
+        const prerequisite = adminService.addLessonPrerequisite(
+          req.params.lessonId,
+          input.prerequisiteLessonId,
+          input.requiredStatus,
+        );
+        res.status(201).json({ ok: true, data: { prerequisite } });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  app.delete(
+    '/api/admin/lessons/:lessonId/prerequisites/:prerequisiteLessonId',
+    requireAuth,
+    requireRole(['ADMIN', 'TEACHER']),
+    (req, res, next) => {
+      try {
+        adminService.removeLessonPrerequisite(
+          req.params.lessonId,
+          req.params.prerequisiteLessonId,
+        );
+        res.json({ ok: true, data: { removed: true } });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Learning Path management & DAG validation
+  app.get(
+    '/api/admin/courses/:courseId/learning-path',
+    requireAuth,
+    requireRole(['ADMIN', 'TEACHER']),
+    (req, res, next) => {
+      try {
+        const learningPath = adminService.getCourseLearningPathForAdmin(req.params.courseId);
+        res.json({ ok: true, data: { learningPath } });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  app.post(
+    '/api/admin/learning-paths',
+    requireAuth,
+    requireRole(['ADMIN', 'TEACHER']),
+    (req: AuthRequest, res, next) => {
+      try {
+        const input = adminLearningPathCreateSchema.parse(req.body);
+        const learningPath = adminService.createLearningPath(
+          req.authUser!.id,
+          req.authUser!.role,
+          input,
+        );
+        res.status(201).json({ ok: true, data: { learningPath } });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  app.post(
+    '/api/admin/learning-paths/:pathId/validate',
+    requireAuth,
+    requireRole(['ADMIN', 'TEACHER']),
+    (req, res, next) => {
+      try {
+        const validation = adminService.validateLearningPath(req.params.pathId, false);
+        res.json({ ok: true, data: { validation } });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  app.post(
+    '/api/admin/learning-paths/nodes',
+    requireAuth,
+    requireRole(['ADMIN', 'TEACHER']),
+    (req, res, next) => {
+      try {
+        const input = adminLearningPathNodeCreateSchema.parse(req.body);
+        const node = adminService.createLearningPathNode(input);
+        res.status(201).json({ ok: true, data: { node } });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  app.post(
+    '/api/admin/learning-paths/edges',
+    requireAuth,
+    requireRole(['ADMIN', 'TEACHER']),
+    (req, res, next) => {
+      try {
+        const input = adminLearningPathEdgeCreateSchema.parse(req.body);
+        const edge = adminService.createLearningPathEdge(input);
+        res.status(201).json({ ok: true, data: { edge } });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  app.delete(
+    '/api/admin/learning-paths/edges/:edgeId',
+    requireAuth,
+    requireRole(['ADMIN', 'TEACHER']),
+    (req, res, next) => {
+      try {
+        adminService.deleteLearningPathEdge(req.params.edgeId);
+        res.json({ ok: true, data: { removed: true } });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Publication workflow & ContentVersion history
+  app.post(
+    '/api/admin/publication',
+    requireAuth,
+    requireRole(['ADMIN', 'TEACHER']),
+    (req: AuthRequest, res, next) => {
+      try {
+        const input = publicationTransitionSchema.parse(req.body);
+        const result = adminService.transitionPublicationStatus(
+          req.authUser!.id,
+          req.authUser!.role,
+          input,
+        );
+        res.json({ ok: true, data: result });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  app.get(
+    '/api/admin/versions/:entityType/:entityId',
+    requireAuth,
+    requireRole(['ADMIN', 'TEACHER']),
+    (req, res, next) => {
+      try {
+        const entityType = req.params.entityType as ContentVersionDTO['entityType'];
+        if (
+          !['SUBJECT', 'COURSE', 'UNIT', 'SECTION', 'LESSON', 'LEARNING_PATH'].includes(
+            entityType,
+          )
+        ) {
+          throw new AppError(400, 'INVALID_ENTITY_TYPE', 'Loại thực thể không hợp lệ.');
+        }
+        const versions = adminService.listContentVersions(entityType, req.params.entityId);
+        res.json({ ok: true, data: { versions } });
       } catch (err) {
         next(err);
       }

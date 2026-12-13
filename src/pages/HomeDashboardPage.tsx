@@ -7,8 +7,8 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../lib/api.ts';
 import {
   DIFFICULTY_LABELS,
-  getSubjectVisual,
   HERO_LAB_IMAGE,
+  resolveSubjectVisual,
   ROLE_LABELS,
 } from '../lib/subjectAssets.ts';
 import type { CourseDTO, EnrollmentDTO, LessonAttemptDTO, SubjectDTO } from '../shared/types.ts';
@@ -303,7 +303,7 @@ export function HomeDashboardPage({ navigate }: HomeDashboardPageProps) {
 
         <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
           {subjects.map((subject) => {
-            const visual = getSubjectVisual(subject.slug);
+            const visual = resolveSubjectVisual(subject);
             return (
               <Card
                 key={subject.id}
@@ -312,13 +312,19 @@ export function HomeDashboardPage({ navigate }: HomeDashboardPageProps) {
                 <div className="aspect-[4/3] w-full overflow-hidden border-b border-slate-100 dark:border-slate-800">
                   <SubjectVisual
                     slug={subject.slug}
+                    iconKey={subject.iconKey}
+                    imageUrl={visual.imageUrl}
+                    loading="lazy"
                     alt={`Minh họa khoa học môn ${subject.name}`}
                   />
                 </div>
                 <CardHeader className="p-5">
                   <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                    <span className={`inline-flex items-center gap-1.5 font-medium ${visual.textAccent}`}>
-                      <SubjectIcon slug={subject.slug} className="h-3.5 w-3.5" />
+                    <span
+                      className="inline-flex items-center gap-1.5 font-medium"
+                      style={{ color: visual.accentHex }}
+                    >
+                      <SubjectIcon slug={subject.slug} iconKey={subject.iconKey} className="h-3.5 w-3.5" />
                       {subject.code}
                     </span>
                     <span className="font-mono tabular-nums">

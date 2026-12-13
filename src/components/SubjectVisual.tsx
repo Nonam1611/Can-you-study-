@@ -1,31 +1,42 @@
 import React, { useState } from 'react';
-import { Atom, Compass, Dna, FlaskConical, Sigma } from 'lucide-react';
+import { Atom, Compass, Dna, FlaskConical, Microscope, Sigma } from 'lucide-react';
 import { getSubjectVisual } from '../lib/subjectAssets.ts';
 import { cn } from '../lib/utils.ts';
 
 interface SubjectVisualProps {
   slug?: string;
-  imageUrl?: string;
+  iconKey?: string;
+  imageUrl?: string | null;
   alt: string;
+  loading?: 'eager' | 'lazy';
   className?: string;
 }
 
 export function SubjectIcon({
   slug,
+  iconKey,
   className = 'h-5 w-5',
 }: {
   slug?: string;
+  iconKey?: string;
   className?: string;
 }) {
-  switch (slug) {
+  const key = iconKey || slug;
+  switch (key) {
     case 'hoa-hoc':
+    case 'flask':
       return <FlaskConical className={className} />;
     case 'toan-hoc':
+    case 'sigma':
       return <Sigma className={className} />;
     case 'vat-li':
+    case 'atom':
       return <Atom className={className} />;
     case 'sinh-hoc':
+    case 'dna':
       return <Dna className={className} />;
+    case 'microscope':
+      return <Microscope className={className} />;
     default:
       return <Compass className={className} />;
   }
@@ -33,15 +44,17 @@ export function SubjectIcon({
 
 export function SubjectVisual({
   slug,
+  iconKey,
   imageUrl,
   alt,
+  loading = 'lazy',
   className,
 }: SubjectVisualProps) {
   const [failed, setFailed] = useState(false);
   const visual = getSubjectVisual(slug);
   const src = imageUrl || visual.imageUrl;
 
-  if (failed) {
+  if (failed || !src) {
     return (
       <div
         className={cn(
@@ -49,7 +62,7 @@ export function SubjectVisual({
           className,
         )}
       >
-        <SubjectIcon slug={slug} className="h-8 w-8 opacity-80" />
+        <SubjectIcon slug={slug} iconKey={iconKey} className="h-8 w-8 opacity-80" />
         <span className="text-xs font-medium">{visual.shortTag}</span>
       </div>
     );
@@ -59,6 +72,7 @@ export function SubjectVisual({
     <img
       src={src}
       alt={alt}
+      loading={loading}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={cn('h-full w-full object-cover', className)}

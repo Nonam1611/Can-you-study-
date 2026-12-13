@@ -1,12 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { Search } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Search } from 'lucide-react';
 import { SubjectIcon, SubjectVisual } from '../components/SubjectVisual.tsx';
 import { Button } from '../components/ui/button.tsx';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card.tsx';
 import { Input } from '../components/ui/input.tsx';
 import { apiRequest } from '../lib/api.ts';
-import { DIFFICULTY_LABELS, getSubjectVisual } from '../lib/subjectAssets.ts';
-import type { CourseDifficulty, CourseDTO, SubjectDTO } from '../shared/types.ts';
+import {
+  DIFFICULTY_LABELS,
+  formatMinutesLabel,
+  resolveSubjectVisual,
+} from '../lib/subjectAssets.ts';
+import type {
+  CourseDifficulty,
+  CourseDTO,
+  PaginationMeta,
+  SubjectDTO,
+} from '../shared/types.ts';
 
 interface SubjectsExplorerPageProps {
   navigate: (path: string) => void;
@@ -22,6 +31,13 @@ const DIFFICULTY_FILTERS: Array<{ value: 'ALL' | CourseDifficulty; label: string
 export function SubjectsExplorerPage({ navigate }: SubjectsExplorerPageProps) {
   const [subjects, setSubjects] = useState<SubjectDTO[]>([]);
   const [courses, setCourses] = useState<CourseDTO[]>([]);
+  const [pagination, setPagination] = useState<PaginationMeta>({
+    page: 1,
+    limit: 9,
+    total: 0,
+    totalPages: 1,
+  });
+  const [page, setPage] = useState(1);
   const [selectedSubject, setSelectedSubject] = useState<string>('ALL');
   const [selectedDifficulty, setSelectedDifficulty] = useState<'ALL' | CourseDifficulty>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
@@ -43,19 +59,30 @@ export function SubjectsExplorerPage({ navigate }: SubjectsExplorerPageProps) {
   }, []);
 
   useEffect(() => {
+    setPage(1);
+  }, [selectedSubject, selectedDifficulty, searchQuery]);
+
+  useEffect(() => {
     let active = true;
     const loadCourses = async () => {
       setLoading(true);
       try {
         const params = new URLSearchParams();
+        params.set('page', String(page));
+        params.set('limit', '9');
         if (selectedSubject !== 'ALL') params.set('subject', selectedSubject);
         if (selectedDifficulty !== 'ALL') params.set('difficulty', selectedDifficulty);
         if (searchQuery.trim()) params.set('search', searchQuery.trim());
         const qs = params.toString();
-        const res = await apiRequest<{ courses: CourseDTO[] }>(
-          `/api/courses${qs ? `?${qs}` : ''}`,
+        const res = await apiRequest<{ courses: CourseDTO[]; pagination?: PaginationMeta }>(
+          `/api/courses?${qs}`,
         );
-        if (active) setCourses(res.courses);
+        if (active) {
+          setCourses(res.courses);
+          if (res.pagination) {
+            setPagination(res.pagination);
+          }
+        }
       } catch {
         if (active) setError('Không thể tải danh sách khóa học.');
       } finally {
@@ -66,7 +93,7 @@ export function SubjectsExplorerPage({ navigate }: SubjectsExplorerPageProps) {
     return () => {
       active = false;
     };
-  }, [selectedSubject, selectedDifficulty, searchQuery]);
+  }, [selectedSubject, selectedDifficulty, searchQuery, page]);
 
   return (
     <div className="mx-auto max-w-6xl space-y-10 px-4 py-10 sm:px-6">
@@ -78,7 +105,7 @@ export function SubjectsExplorerPage({ navigate }: SubjectsExplorerPageProps) {
           Khám phá Môn học &amp; Khóa học
         </h1>
         <p className="max-w-2xl text-sm text-slate-600 dark:text-slate-400">
-          Chọn môn học hoặc lọc theo trình độ để xem cấu trúc chương, bài học và đăng ký theo dõi tiến độ.
+          Chọn môn học hoặc lọc theo trình độ để xem bản đồ lộ trình, đề cương phân mục và theo dõi tiến độ.
         </p>
       </div>
 
@@ -88,10 +115,10 @@ export function SubjectsExplorerPage({ navigate }: SubjectsExplorerPageProps) {
         </div>
       )}
 
-      {/* 4 Subject Cards */}
+      {/* Data-driven Subject Cards */}
       <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
         {subjects.map((subject) => {
-          const visual = getSubjectVisual(subject.slug);
+          const visual = resolveSubjectVisual(subject);
           return (
             <Card
               key={subject.id}
@@ -100,13 +127,19 @@ export function SubjectsExplorerPage({ navigate }: SubjectsExplorerPageProps) {
               <div className="aspect-[4/3] overflow-hidden border-b border-slate-100 dark:border-slate-800">
                 <SubjectVisual
                   slug={subject.slug}
-                  alt={`Biểu tượng môn ${subject.name}`}
+                  iconKey={subject.iconKey}
+                  imageUrl={visual.imageUrl}
+                  alt={`Minh họa môn ${subject.name}`}
+                  loading="lazy"
                 />
               </div>
               <CardHeader className="p-4">
                 <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                  <span className={`inline-flex items-center gap-1.5 font-medium ${visual.textAccent}`}>
-                    <SubjectIcon slug={subject.slug} className="h-3.5 w-3.5" />
+                  <span
+                    className="inline-flex items-center gap-1.5 font-medium"
+                    style={{ color: visual.accentHex }}
+                  >
+                    <SubjectIcon slug={subject.slug} iconKey={subject.iconKey} className="h-3.5 w-3.5" />
                     {subject.code}
                   </span>
                   <span className="font-mono tabular-nums">{subject.courseCount ?? 0} khóa</span>
@@ -218,32 +251,71 @@ export function SubjectsExplorerPage({ navigate }: SubjectsExplorerPageProps) {
             </CardContent>
           </Card>
         ) : (
-          <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
-            {courses.map((course) => (
-              <Card key={course.id} className="flex flex-col justify-between">
-                <CardHeader className="p-5 pb-3">
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {course.subjectName} · {DIFFICULTY_LABELS[course.difficulty]} · {course.gradeTag}
-                  </p>
-                  <CardTitle className="mt-1 text-base">{course.title}</CardTitle>
-                </CardHeader>
-                <CardContent className="flex flex-1 flex-col justify-between gap-4 px-5 pb-5">
-                  <p className="line-clamp-3 text-sm text-slate-600 dark:text-slate-400">
-                    {course.description}
-                  </p>
-                  <div className="flex items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">
-                    <span className="font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400">
-                      {course.unitCount ?? 0} chương · {course.lessonCount ?? 0} bài
-                      {course.isDemoContent ? ' · Mẫu' : ''}
-                    </span>
-                    <Button size="sm" onClick={() => navigate(`/courses/${course.slug}`)}>
-                      {course.isEnrolled ? 'Vào học' : 'Xem khóa học'}
-                    </Button>
-                  </div>
-                </CardContent>
-              </Card>
-            ))}
-          </div>
+          <>
+            <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+              {courses.map((course) => (
+                <Card key={course.id} className="flex flex-col justify-between">
+                  <CardHeader className="p-5 pb-3">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {course.subjectName} · {DIFFICULTY_LABELS[course.difficulty]} · {course.gradeTag}
+                    </p>
+                    <CardTitle className="mt-1 text-base">{course.title}</CardTitle>
+                  </CardHeader>
+                  <CardContent className="flex flex-1 flex-col justify-between gap-4 px-5 pb-5">
+                    <div className="space-y-2">
+                      <p className="line-clamp-3 text-sm text-slate-600 dark:text-slate-400">
+                        {course.description}
+                      </p>
+                      {course.tags && course.tags.length > 0 && (
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {course.tags.map((t) => `#${t.tag}`).join(' · ')}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">
+                      <span className="font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400">
+                        {course.unitCount ?? 0} chương · {course.lessonCount ?? 0} bài ·{' '}
+                        {formatMinutesLabel(course.estimatedMinutes || 180)}
+                      </span>
+                      <Button size="sm" onClick={() => navigate(`/courses/${course.slug}`)}>
+                        {course.isEnrolled ? 'Vào học' : 'Xem lộ trình'}
+                      </Button>
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+
+            {pagination.totalPages > 1 && (
+              <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+                <span className="font-mono tabular-nums">
+                  Trang {pagination.page}/{pagination.totalPages} · Tổng {pagination.total} khóa học
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={page <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                    Trước
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={page >= pagination.totalPages}
+                    onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
+                  >
+                    Sau
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
+            )}
+          </>
         )}
       </section>
     </div>

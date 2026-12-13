@@ -1,4 +1,12 @@
-import type { CourseDifficulty, ProgressStatus, UserRole } from '../shared/types.ts';
+import type {
+  CourseDifficulty,
+  LearningPathNodeType,
+  LearningStatus,
+  ProgressStatus,
+  PublicationStatus,
+  SubjectDTO,
+  UserRole,
+} from '../shared/types.ts';
 
 export const HERO_LAB_IMAGE = '/src/assets/images/hero_eduquest_lab_1797173368416.jpg';
 
@@ -60,6 +68,19 @@ export function getSubjectVisual(slug?: string): SubjectVisualMeta {
   };
 }
 
+export function resolveSubjectVisual(subject?: SubjectDTO | null): SubjectVisualMeta {
+  if (!subject) return getSubjectVisual();
+  const fallback = getSubjectVisual(subject.slug);
+  return {
+    imageUrl: subject.coverImageUrl || fallback.imageUrl,
+    accentHex: subject.themeConfig?.accentHex || subject.accentColor || fallback.accentHex,
+    surfaceTint: subject.themeConfig?.surfaceTint || fallback.surfaceTint,
+    textAccent: subject.themeConfig?.textAccent || fallback.textAccent,
+    borderAccent: subject.themeConfig?.borderAccent || fallback.borderAccent,
+    shortTag: subject.name || fallback.shortTag,
+  };
+}
+
 export const DIFFICULTY_LABELS: Record<CourseDifficulty, string> = {
   HIGH_SCHOOL: 'THPT Cơ bản',
   ADVANCED: 'Nâng cao',
@@ -72,8 +93,39 @@ export const ROLE_LABELS: Record<UserRole, string> = {
   ADMIN: 'Quản trị viên',
 };
 
-export const PROGRESS_STATUS_LABELS: Record<ProgressStatus, string> = {
-  NOT_STARTED: 'Chưa học',
+export const LEARNING_STATUS_LABELS: Record<LearningStatus, string> = {
+  LOCKED: 'Đang khóa',
+  AVAILABLE: 'Sẵn sàng học',
   IN_PROGRESS: 'Đang học',
   COMPLETED: 'Đã hoàn thành',
+  MASTERED: 'Đã thành thạo',
+  REVIEW_REQUIRED: 'Cần ôn tập',
 };
+
+export const PROGRESS_STATUS_LABELS: Record<ProgressStatus, string> = {
+  ...LEARNING_STATUS_LABELS,
+  NOT_STARTED: 'Chưa học',
+};
+
+export const PUBLICATION_STATUS_LABELS: Record<PublicationStatus, string> = {
+  DRAFT: 'Bản nháp',
+  REVIEW: 'Chờ duyệt',
+  PUBLISHED: 'Đã xuất bản',
+  ARCHIVED: 'Đã lưu trữ',
+};
+
+export const NODE_TYPE_LABELS: Record<LearningPathNodeType, string> = {
+  CORE_LESSON: 'Bài học cốt lõi',
+  OPTIONAL_LESSON: 'Bài học tự chọn',
+  REVIEW_LESSON: 'Bài ôn tập',
+  CHECKPOINT: 'Mốc kiểm tra',
+  CHAPTER_ASSESSMENT: 'Đánh giá cuối chương',
+  ADVANCED_BRANCH: 'Nhánh nâng cao',
+};
+
+export function formatMinutesLabel(minutes: number): string {
+  if (minutes < 60) return `${minutes} phút`;
+  const hours = Math.floor(minutes / 60);
+  const mins = minutes % 60;
+  return mins === 0 ? `${hours} giờ` : `${hours}g ${mins}p`;
+}

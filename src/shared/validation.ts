@@ -844,4 +844,15 @@ export const adminRewardItemCreateSchema = z.object({
 
 export const adminRewardItemUpdateSchema = adminRewardItemCreateSchema.partial();
 
+// ============================================================================
+// MCP ACCESS TOKEN VALIDATION SCHEMAS
+// ============================================================================
+
+export const MCP_TOKEN_SCOPES = ['read', 'author'] as const;
+
+export const mcpTokenCreateSchema = z.object({
+  name: z.string().trim().min(2, 'Tên kết nối cần tối thiểu 2 ký tự.').max(80),
+  scopes: z.array(z.enum(MCP_TOKEN_SCOPES)).min(1).max(2).default(['read']),
+  expiresInDays: z.number().int().min(1).max(365).nullable().optional().default(90),
+});
 

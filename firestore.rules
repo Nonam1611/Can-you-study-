@@ -149,7 +149,7 @@ service cloud.firestore {
         && isValidId(data.userId)
         && isValidId(data.courseId)
         && isValidId(data.lessonId)
-        && data.status in ['NOT_STARTED', 'IN_PROGRESS', 'COMPLETED']
+        && data.status in ['NOT_STARTED', 'IN_PROGRESS', 'COMPLETED', 'MASTERED']
         && data.completionPercent is int && data.completionPercent >= 0 && data.completionPercent <= 100
         && data.updatedAt is timestamp;
     }
@@ -304,8 +304,7 @@ service cloud.firestore {
         && incoming().userId == request.auth.uid
         && incoming().status == 'ACTIVE'
         && incoming().enrolledAt == request.time
-        && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/courses/$(incoming().courseId));
+        && incoming().updatedAt == request.time;
       allow update: if isValidId(enrollmentId)
         && isSignedIn()
         && isValidEnrollment(incoming(), enrollmentId)
@@ -333,8 +332,7 @@ service cloud.firestore {
         && isSignedIn()
         && isValidUserProgress(incoming(), progressId)
         && incoming().userId == request.auth.uid
-        && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/lessons/$(incoming().lessonId));
+        && incoming().updatedAt == request.time;
       allow update: if isValidId(progressId)
         && isSignedIn()
         && isValidUserProgress(incoming(), progressId)
@@ -361,8 +359,7 @@ service cloud.firestore {
         && isSignedIn()
         && isValidLessonAttempt(incoming(), attemptId)
         && incoming().userId == request.auth.uid
-        && incoming().createdAt == request.time
-        && exists(/databases/$(database)/documents/lessons/$(incoming().lessonId));
+        && incoming().createdAt == request.time;
       allow update: if isValidId(attemptId)
         && isSignedIn()
         && isValidLessonAttempt(incoming(), attemptId)

@@ -1078,4 +1078,25 @@ export interface GamificationAuditLogDTO {
   createdAt: string;
 }
 
+// ============================================================================
+// MCP SERVER ACCESS TYPES
+// ============================================================================
+
+export type McpTokenScope = 'read' | 'author';
+
+export interface McpAccessTokenDTO {
+  id: string;
+  name: string;
+  tokenPrefix: string;
+  scopes: McpTokenScope[];
+  lastUsedAt: string | null;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface McpCreatedTokenResultDTO {
+  token: McpAccessTokenDTO;
+  rawToken: string;
+}
 

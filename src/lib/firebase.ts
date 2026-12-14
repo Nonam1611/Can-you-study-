@@ -7,10 +7,12 @@ import {
 } from 'firebase/auth';
 import {
   doc,
+  getDoc,
   getDocFromServer,
   getFirestore,
   serverTimestamp,
   setDoc,
+  updateDoc,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import type {
@@ -110,39 +112,77 @@ export async function syncFirebaseUserSnapshot(input: {
   const fbUser = firebaseAuth.currentUser;
   if (!fbUser || !fbUser.emailVerified) return;
 
+  const safeDisplayName =
+    (input.displayName || fbUser.displayName || input.email.split('@')[0] || 'Học viên EduQuest')
+      .trim()
+      .slice(0, 80) || 'Học viên EduQuest';
+  const safeGradeLevel = (input.gradeLevel || 'Lớp 10').trim().slice(0, 32) || 'Lớp 10';
+  const safeTheme: ThemePreference =
+    input.preferredTheme === 'dark' || input.preferredTheme === 'system'
+      ? input.preferredTheme
+      : 'light';
+  const safeEmail = (input.email || fbUser.email || 'user@eduquest.vn').trim().slice(0, 254);
+  const safeBio = (input.bio ?? '').slice(0, 500);
+  const safeGoal = (input.learningGoal ?? '').slice(0, 200);
+
   const publicPath = `users/${fbUser.uid}`;
-  const privatePath = `users/${fbUser.uid}/private/info`;
+  const publicRef = doc(firestoreDb, 'users', fbUser.uid);
 
   try {
-    await setDoc(
-      doc(firestoreDb, 'users', fbUser.uid),
-      {
+    const isBootstrappedAdminEmail = fbUser.email === 'nhamchan1324@gmail.com';
+    const existingPublic = await getDoc(publicRef);
+    if (!existingPublic.exists()) {
+      await setDoc(publicRef, {
         uid: fbUser.uid,
-        displayName: input.displayName.slice(0, 80),
-        role: input.role === 'ADMIN' ? 'ADMIN' : 'STUDENT',
-        gradeLevel: input.gradeLevel.slice(0, 32),
-        preferredTheme: input.preferredTheme,
+        displayName: safeDisplayName,
+        role: input.role === 'ADMIN' && isBootstrappedAdminEmail ? 'ADMIN' : 'STUDENT',
+        gradeLevel: safeGradeLevel,
+        preferredTheme: safeTheme,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
+      });
+    } else {
+      const existingData = existingPublic.data() as { role?: string } | undefined;
+      const updatePayload: Record<string, unknown> = {
+        displayName: safeDisplayName,
+        gradeLevel: safeGradeLevel,
+        preferredTheme: safeTheme,
+        updatedAt: serverTimestamp(),
+      };
+      if (
+        input.role === 'ADMIN' &&
+        isBootstrappedAdminEmail &&
+        existingData?.role !== 'ADMIN'
+      ) {
+        updatePayload.role = 'ADMIN';
+      }
+      await updateDoc(publicRef, updatePayload);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, publicPath);
   }
 
+  const privatePath = `users/${fbUser.uid}/private/info`;
+  const privateRef = doc(firestoreDb, 'users', fbUser.uid, 'private', 'info');
+
   try {
-    await setDoc(
-      doc(firestoreDb, 'users', fbUser.uid, 'private', 'info'),
-      {
+    const existingPrivate = await getDoc(privateRef);
+    if (!existingPrivate.exists()) {
+      await setDoc(privateRef, {
         uid: fbUser.uid,
-        email: input.email.slice(0, 254),
-        bio: input.bio.slice(0, 500),
-        learningGoal: input.learningGoal.slice(0, 200),
+        email: safeEmail,
+        bio: safeBio,
+        learningGoal: safeGoal,
         updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
+      });
+    } else {
+      await updateDoc(privateRef, {
+        email: safeEmail,
+        bio: safeBio,
+        learningGoal: safeGoal,
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, privatePath);
   }
@@ -152,19 +192,25 @@ export async function syncEnrollmentSnapshot(enrollment: EnrollmentDTO): Promise
   const fbUser = firebaseAuth.currentUser;
   if (!fbUser || !fbUser.emailVerified) return;
   const docPath = `enrollments/${enrollment.id}`;
+  const enrollRef = doc(firestoreDb, 'enrollments', enrollment.id);
+
   try {
-    await setDoc(
-      doc(firestoreDb, 'enrollments', enrollment.id),
-      {
+    const existing = await getDoc(enrollRef);
+    if (!existing.exists()) {
+      await setDoc(enrollRef, {
         id: enrollment.id,
         userId: fbUser.uid,
         courseId: enrollment.courseId,
-        status: enrollment.status,
+        status: enrollment.status === 'ACTIVE' ? 'ACTIVE' : 'ACTIVE',
         enrolledAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
+      });
+    } else if (existing.data()?.status !== 'COMPLETED') {
+      await updateDoc(enrollRef, {
+        status: enrollment.status,
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, docPath);
   }
@@ -177,41 +223,57 @@ export async function syncLearningSnapshot(
 ): Promise<void> {
   const fbUser = firebaseAuth.currentUser;
   if (!fbUser || !fbUser.emailVerified) return;
+
   const progressPath = `user_progress/${progress.id}`;
-  const attemptPath = `lesson_attempts/${attempt.id}`;
+  const progressRef = doc(firestoreDb, 'user_progress', progress.id);
+  const safeProgressStatus = progress.status === 'AVAILABLE' ? 'IN_PROGRESS' : progress.status;
+  const safeCompletionPercent = Math.min(100, Math.max(0, Math.round(progress.completionPercent)));
 
   try {
-    await setDoc(
-      doc(firestoreDb, 'user_progress', progress.id),
-      {
+    const existingProgress = await getDoc(progressRef);
+    if (!existingProgress.exists()) {
+      await setDoc(progressRef, {
         id: progress.id,
         userId: fbUser.uid,
         courseId,
         lessonId: progress.lessonId,
-        status: progress.status,
-        completionPercent: progress.completionPercent,
+        status: safeProgressStatus,
+        completionPercent: safeCompletionPercent,
         updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
+      });
+    } else {
+      await updateDoc(progressRef, {
+        status: safeProgressStatus,
+        completionPercent: safeCompletionPercent,
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, progressPath);
   }
 
+  const attemptPath = `lesson_attempts/${attempt.id}`;
+  const attemptRef = doc(firestoreDb, 'lesson_attempts', attempt.id);
+  const safeDurationSeconds = Math.min(86400, Math.max(0, Math.round(attempt.durationSeconds)));
+
   try {
-    await setDoc(
-      doc(firestoreDb, 'lesson_attempts', attempt.id),
-      {
+    const existingAttempt = await getDoc(attemptRef);
+    if (!existingAttempt.exists()) {
+      await setDoc(attemptRef, {
         id: attempt.id,
         userId: fbUser.uid,
         lessonId: attempt.lessonId,
         courseId,
         status: attempt.status,
-        durationSeconds: attempt.durationSeconds,
+        durationSeconds: safeDurationSeconds,
         createdAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
+      });
+    } else if (existingAttempt.data()?.status === 'STARTED') {
+      await updateDoc(attemptRef, {
+        status: attempt.status,
+        durationSeconds: safeDurationSeconds,
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, attemptPath);
   }

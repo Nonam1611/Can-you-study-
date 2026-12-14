@@ -1,3 +1,4 @@
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import express from 'express';
 import {
   adminAchievementCreateSchema,
@@ -35,6 +36,7 @@ import {
   lessonAttemptSchema,
   loginSchema,
   manualReviewGradeSchema,
+  mcpTokenCreateSchema,
   P3_QUESTION_DIFFICULTIES,
   P3_QUESTION_TYPES,
   profileUpdateSchema,
@@ -73,10 +75,12 @@ import { GamificationRepository } from './repositories/gamificationRepository.ts
 import { LearningPathRepository } from './repositories/learningPathRepository.ts';
 import { LearningRepository } from './repositories/learningRepository.ts';
 import { QuestionRepository } from './repositories/questionRepository.ts';
+import { McpTokenRepository } from './repositories/mcpTokenRepository.ts';
 import { SessionRepository } from './repositories/sessionRepository.ts';
-import { UserRepository } from './repositories/userRepository.ts';
+import { stripSecret, UserRepository } from './repositories/userRepository.ts';
 import { AdminService } from './services/adminService.ts';
-import { AuthService } from './services/authService.ts';
+import { AuthService, verifySessionToken } from './services/authService.ts';
+import { createEduQuestMcpServer } from './mcp/eduquestMcpServer.ts';
 import { CurriculumCache, CurriculumService } from './services/curriculumService.ts';
 import { AchievementService } from './services/gamification/achievementService.ts';
 import { CoinService } from './services/gamification/coinService.ts';
@@ -111,6 +115,7 @@ export function createApiApp(options: CreateAppOptions) {
   const learningRepo = new LearningRepository(db);
   const pathRepo = new LearningPathRepository(db);
   const questionRepo = new QuestionRepository(db);
+  const mcpTokenRepo = new McpTokenRepository(db, userRepo);
   const sessionRepo = new SessionRepository(db);
   const gamificationRepo = new GamificationRepository(db);
   const curriculumCache = new CurriculumCache(30_000);
@@ -204,6 +209,12 @@ export function createApiApp(options: CreateAppOptions) {
     windowMs: 60 * 1000,
     maxRequests: 30,
     keyPrefix: 'p4-shop',
+  });
+
+  const mcpRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 120,
+    keyPrefix: 'mcp',
   });
 
   // Health check
@@ -1517,6 +1528,157 @@ export function createApiApp(options: CreateAppOptions) {
       }
     },
   );
+
+  // =========================================================================
+  // MCP ACCESS TOKEN MANAGEMENT & STREAMABLE HTTP MCP SERVER
+  // =========================================================================
+
+  app.get('/api/mcp/tokens', requireAuth, (req: AuthRequest, res, next) => {
+    try {
+      const tokens = mcpTokenRepo.listByUserId(req.authUser!.id);
+      res.json({
+        ok: true,
+        data: {
+          tokens,
+          endpointPath: '/api/mcp',
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/mcp/tokens', requireAuth, (req: AuthRequest, res, next) => {
+    try {
+      const input = mcpTokenCreateSchema.parse(req.body);
+      const user = req.authUser!;
+      if (input.scopes.includes('author') && user.role !== 'TEACHER' && user.role !== 'ADMIN') {
+        throw new AppError(
+          403,
+          'FORBIDDEN',
+          'Chỉ Giáo viên hoặc Quản trị viên mới được cấp quyền soạn thảo nội dung qua MCP.',
+        );
+      }
+      const created = mcpTokenRepo.createToken({
+        userId: user.id,
+        name: input.name,
+        scopes: input.scopes,
+        expiresInDays: input.expiresInDays ?? null,
+      });
+      res.status(201).json({ ok: true, data: created });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/mcp/tokens/:id', requireAuth, (req: AuthRequest, res, next) => {
+    try {
+      const revoked = mcpTokenRepo.revokeToken(req.params.id, req.authUser!.id);
+      if (!revoked) {
+        throw new AppError(404, 'TOKEN_NOT_FOUND', 'Không tìm thấy token MCP hoặc token đã bị thu hồi.');
+      }
+      res.json({ ok: true, data: { revoked: true } });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.all('/api/mcp', mcpRateLimiter, async (req, res) => {
+    const authHeader = req.headers.authorization;
+    const rawBearer =
+      authHeader && authHeader.startsWith('Bearer ')
+        ? authHeader.slice('Bearer '.length).trim()
+        : '';
+
+    let authContext: {
+      user: ReturnType<typeof stripSecret>;
+      scopes: Array<'read' | 'author'>;
+    } | null = null;
+
+    if (rawBearer.startsWith('eq_mcp_')) {
+      const verified = mcpTokenRepo.verifyRawToken(rawBearer);
+      if (verified) {
+        authContext = { user: verified.user, scopes: verified.scopes };
+      }
+    } else if (rawBearer) {
+      const sessionPayload = verifySessionToken(rawBearer);
+      if (sessionPayload) {
+        const userRow = userRepo.findById(sessionPayload.sub);
+        if (userRow && userRow.isActive) {
+          authContext = {
+            user: stripSecret(userRow),
+            scopes:
+              userRow.role === 'TEACHER' || userRow.role === 'ADMIN'
+                ? ['read', 'author']
+                : ['read'],
+          };
+        }
+      }
+    }
+
+    if (!authContext) {
+      res.setHeader('WWW-Authenticate', 'Bearer realm="EduQuest MCP"');
+      res.status(401).json({
+        jsonrpc: '2.0',
+        error: {
+          code: -32001,
+          message: 'Unauthorized: Valid EduQuest MCP Bearer token is required.',
+        },
+        id: null,
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && !req.headers.accept?.includes('text/event-stream')) {
+      res.json({
+        name: 'eduquest-mcp-server',
+        version: '1.0.0',
+        transport: 'streamable-http',
+        endpoint: '/api/mcp',
+        authenticatedRole: authContext.user.role,
+        scopes: authContext.scopes,
+      });
+      return;
+    }
+
+    const mcpServer = createEduQuestMcpServer(
+      {
+        userRepo,
+        curriculumService,
+        learningService,
+        questionService,
+        adminService,
+        gamificationQueryService,
+      },
+      authContext,
+    );
+
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+
+    res.on('close', () => {
+      void transport.close().catch(() => {});
+      void mcpServer.close().catch(() => {});
+    });
+
+    try {
+      await mcpServer.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch {
+      if (!res.headersSent) {
+        res.status(500).json({
+          jsonrpc: '2.0',
+          error: {
+            code: -32603,
+            message: 'Internal MCP server error',
+          },
+          id: null,
+        });
+      }
+    }
+  });
 
   app.use('/api', (_req, _res, next) => {
     next(new AppError(404, 'NOT_FOUND', 'Đường dẫn API không tồn tại.'));

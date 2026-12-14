@@ -891,4 +891,43 @@ export function runMigrations(db: EduQuestDatabase): void {
       db.exec('PRAGMA foreign_keys = ON;');
     }
   }
+
+  // Migration 5: MCP Server Access Tokens
+  const hasV5 = db
+    .prepare('SELECT 1 AS applied FROM schema_migrations WHERE version = 5')
+    .get() as { applied: number } | undefined;
+
+  if (!hasV5) {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS mcp_access_tokens (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          token_prefix TEXT NOT NULL,
+          token_hash TEXT NOT NULL UNIQUE,
+          scopes_json TEXT NOT NULL DEFAULT '["read"]',
+          last_used_at TEXT,
+          expires_at TEXT,
+          revoked_at TEXT,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_mcp_tokens_user_created ON mcp_access_tokens(user_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_mcp_tokens_hash ON mcp_access_tokens(token_hash);
+
+        INSERT OR IGNORE INTO schema_migrations (version, name, applied_at)
+        VALUES (5, '005_eduquest_mcp_access_tokens', datetime('now'));
+      `);
+
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
 }

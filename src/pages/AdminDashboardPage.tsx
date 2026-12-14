@@ -9,7 +9,9 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react';
+import { GamificationAdminTab } from '../components/admin/GamificationAdminTab.tsx';
 import { LearningPathBuilderTab } from '../components/admin/LearningPathBuilderTab.tsx';
+import { QuestionBankTab } from '../components/admin/QuestionBankTab.tsx';
 import { Button } from '../components/ui/button.tsx';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card.tsx';
 import { Input, Label } from '../components/ui/input.tsx';
@@ -630,6 +632,8 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
             <TabsTrigger value="courses">Khóa học</TabsTrigger>
             <TabsTrigger value="curriculum">Chương, Phân mục &amp; Bài</TabsTrigger>
             <TabsTrigger value="learning-path">Lộ trình Học tập (DAG)</TabsTrigger>
+            <TabsTrigger value="questions">Câu hỏi &amp; Chấm bài</TabsTrigger>
+            {isAdmin && <TabsTrigger value="gamification">Động lực &amp; Phần thưởng</TabsTrigger>}
             {isAdmin && <TabsTrigger value="users">Người dùng &amp; Phân quyền</TabsTrigger>}
           </TabsList>
 
@@ -1514,6 +1518,17 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
             />
           </TabsContent>
 
+          {/* Question Bank, Activities & Manual Grading Tab */}
+          <TabsContent value="questions">
+            <QuestionBankTab
+              subjects={subjects}
+              courses={courses}
+              isAdmin={isAdmin}
+              onFeedback={setFeedback}
+              onDataChanged={loadData}
+            />
+          </TabsContent>
+
           {/* Users & RBAC Tab */}
           {isAdmin && (
             <TabsContent value="users">
@@ -1566,6 +1581,12 @@ export function AdminDashboardPage({ navigate }: AdminDashboardPageProps) {
                   </table>
                 </CardContent>
               </Card>
+            </TabsContent>
+          )}
+
+          {isAdmin && (
+            <TabsContent value="gamification">
+              <GamificationAdminTab />
             </TabsContent>
           )}
         </Tabs>

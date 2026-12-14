@@ -12,6 +12,7 @@ import { AppError } from '../middleware/errorHandler.ts';
 import { CurriculumRepository } from '../repositories/curriculumRepository.ts';
 import { LearningPathRepository } from '../repositories/learningPathRepository.ts';
 import { LearningRepository } from '../repositories/learningRepository.ts';
+import { QuestionRepository } from '../repositories/questionRepository.ts';
 import {
   buildLearningPathGraph,
   evaluateLessonStates,
@@ -56,6 +57,7 @@ export class CurriculumService {
   private readonly curriculumRepo: CurriculumRepository;
   private readonly learningRepo: LearningRepository;
   private readonly pathRepo: LearningPathRepository;
+  private readonly questionRepo?: QuestionRepository;
   public readonly cache: CurriculumCache;
 
   constructor(
@@ -63,11 +65,13 @@ export class CurriculumService {
     learningRepo: LearningRepository,
     pathRepo: LearningPathRepository,
     cache = new CurriculumCache(),
+    questionRepo?: QuestionRepository,
   ) {
     this.curriculumRepo = curriculumRepo;
     this.learningRepo = learningRepo;
     this.pathRepo = pathRepo;
     this.cache = cache;
+    this.questionRepo = questionRepo;
   }
 
   listSubjects(): SubjectDTO[] {
@@ -195,6 +199,10 @@ export class CurriculumService {
     const progressByLesson = new Map(progressRows.map((p) => [p.lessonId, p]));
 
     const allLessons = units.flatMap((u) => u.lessons);
+    const interactiveStats = this.questionRepo
+      ? this.questionRepo.getInteractiveLessonStatsForCourse(allLessons.map((l) => l.id))
+      : new Map<string, { activityCount: number; questionCount: number }>();
+
     const lessonStates = evaluateLessonStates({
       lessons: allLessons.map((l) => ({ id: l.id, title: l.title, isOptional: l.isOptional })),
       prerequisites,
@@ -226,6 +234,7 @@ export class CurriculumService {
       const progress = progressByLesson.get(lesson.id);
       const state = lessonStates.get(lesson.id);
       const learningStatus = state?.learningStatus ?? 'AVAILABLE';
+      const p3Stats = interactiveStats.get(lesson.id);
 
       return {
         ...lesson,
@@ -236,6 +245,8 @@ export class CurriculumService {
         unlockReason: state?.unlockReason ?? null,
         prerequisiteLessonIds: state?.prerequisiteLessonIds ?? [],
         missingPrerequisites: state?.missingPrerequisites ?? [],
+        interactiveActivityCount: p3Stats?.activityCount ?? 0,
+        interactiveQuestionCount: p3Stats?.questionCount ?? 0,
       };
     };
 

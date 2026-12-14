@@ -5,6 +5,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CourseOutlineView } from '../components/CourseOutlineView.tsx';
 import { LearningPathMap } from '../components/LearningPathMap.tsx';
 import { LessonDetailDrawer } from '../components/LessonDetailDrawer.tsx';
+import { FeedbackPanel } from '../components/player/FeedbackPanel.tsx';
+import { QuestionRenderer } from '../components/player/QuestionRenderer.tsx';
+import { ScienceContentRenderer } from '../components/science/ScienceContentRenderer.tsx';
 import { createApiApp } from '../server/app.ts';
 import { openDatabase, type EduQuestDatabase } from '../server/db/database.ts';
 import type { FirebaseIdVerifier } from '../server/middleware/firebaseAdminVerifier.ts';
@@ -15,7 +18,19 @@ import {
   verifySessionToken,
 } from '../server/services/authService.ts';
 import { analyzeDirectedAcyclicGraph } from '../server/services/learningPathEngine.ts';
-import type { CourseDetailDTO } from '../shared/types.ts';
+import { buildQuestionFeedback } from '../shared/feedbackEngine.ts';
+import { DEFAULT_GRADING_RULE } from '../shared/questionRegistry.ts';
+import {
+  resolveLearningStatusFromAccuracy,
+  scoreQuestionOutcome,
+  summarizeSessionScores,
+} from '../shared/scoringEngine.ts';
+import type {
+  CourseDetailDTO,
+  InteractiveLessonPlayerDTO,
+  QuestionContentPayload,
+} from '../shared/types.ts';
+import { validateQuestionAnswer } from '../shared/validationEngine.ts';
 import { registerSchema } from '../shared/validation.ts';
 
 describe('EduQuest P1 + P2 Full Architecture, Curriculum, DAG & Security Suite', () => {
@@ -978,4 +993,945 @@ describe('EduQuest P1 + P2 Full Architecture, Curriculum, DAG & Security Suite',
       expect(avgMs).toBeLessThan(50);
     });
   });
+
+  // =========================================================================
+  // 5. P3 INTERACTIVE LESSON ENGINE, SCIENTIFIC VALIDATION & SECURITY
+  // =========================================================================
+  describe('5. P3 Interactive Lesson Engine — Scientific Validation, Sessions, Security & Versioning', () => {
+    it('validates all 12 question types deterministically with scientific rules and zero-eval math/chemistry parsing', () => {
+      // 1. MULTIPLE_CHOICE
+      const mc = validateQuestionAnswer(
+        {
+          questionType: 'MULTIPLE_CHOICE',
+          content: {
+            promptBlocks: [{ type: 'text', text: 'Chọn A' }],
+            options: [
+              { id: 'a', key: 'A', text: 'A', blocks: [] },
+              { id: 'b', key: 'B', text: 'B', blocks: [] },
+            ],
+          },
+          answerKey: { correctOptionId: 'a' },
+          gradingRule: DEFAULT_GRADING_RULE,
+        },
+        { type: 'MULTIPLE_CHOICE', selectedOptionId: 'a' },
+      );
+      expect(mc.isCorrect).toBe(true);
+      expect(mc.partialRatio).toBe(1);
+
+      // 2. MULTIPLE_SELECT (partial credit)
+      const msPartial = validateQuestionAnswer(
+        {
+          questionType: 'MULTIPLE_SELECT',
+          content: {
+            promptBlocks: [{ type: 'text', text: 'Chọn nhiều' }],
+            options: [
+              { id: '1', key: 'A', text: '1', blocks: [] },
+              { id: '2', key: 'B', text: '2', blocks: [] },
+              { id: '3', key: 'C', text: '3', blocks: [] },
+            ],
+          },
+          answerKey: { correctOptionIds: ['1', '2'] },
+          gradingRule: { ...DEFAULT_GRADING_RULE, partialCreditEnabled: true },
+        },
+        { type: 'MULTIPLE_SELECT', selectedOptionIds: ['1'] },
+      );
+      expect(msPartial.isCorrect).toBe(false);
+      expect(msPartial.partialRatio).toBe(0.5);
+
+      // 3. FILL_IN_THE_BLANK (normalization & case sensitivity)
+      const fib = validateQuestionAnswer(
+        {
+          questionType: 'FILL_IN_THE_BLANK',
+          content: { promptBlocks: [{ type: 'text', text: 'Điền' }], blanksCount: 2 },
+          answerKey: {
+            blankAcceptedAnswers: [
+              { blankIndex: 0, accepted: ['proton'], caseSensitive: false },
+              { blankIndex: 1, accepted: ['neutron'], caseSensitive: false },
+            ],
+          },
+          gradingRule: { ...DEFAULT_GRADING_RULE, partialCreditEnabled: true },
+        },
+        { type: 'FILL_IN_THE_BLANK', blanks: ['  PROTON ', 'electron'] },
+      );
+      expect(fib.isCorrect).toBe(false);
+      expect(fib.partialRatio).toBe(0.5);
+
+      // 4. MATCHING_PAIRS
+      const match = validateQuestionAnswer(
+        {
+          questionType: 'MATCHING_PAIRS',
+          content: {
+            promptBlocks: [{ type: 'text', text: 'Ghép' }],
+            leftItems: [
+              { id: 'l1', text: 'H' },
+              { id: 'l2', text: 'O' },
+            ],
+            rightItems: [
+              { id: 'r1', text: '1' },
+              { id: 'r2', text: '16' },
+            ],
+          },
+          answerKey: { correctPairs: { l1: 'r1', l2: 'r2' } },
+          gradingRule: DEFAULT_GRADING_RULE,
+        },
+        { type: 'MATCHING_PAIRS', pairs: { l1: 'r1', l2: 'r2' } },
+      );
+      expect(match.isCorrect).toBe(true);
+
+      // 5. ORDERING
+      const order = validateQuestionAnswer(
+        {
+          questionType: 'ORDERING',
+          content: {
+            promptBlocks: [{ type: 'text', text: 'Sắp xếp' }],
+            orderItems: [
+              { id: 's1', text: '1s' },
+              { id: 's2', text: '2s' },
+              { id: 's3', text: '2p' },
+            ],
+          },
+          answerKey: { correctOrder: ['s1', 's2', 's3'] },
+          gradingRule: DEFAULT_GRADING_RULE,
+        },
+        { type: 'ORDERING', orderedIds: ['s1', 's2', 's3'] },
+      );
+      expect(order.isCorrect).toBe(true);
+
+      // 6. DRAG_AND_DROP
+      const dnd = validateQuestionAnswer(
+        {
+          questionType: 'DRAG_AND_DROP',
+          content: {
+            promptBlocks: [{ type: 'text', text: 'Phân loại' }],
+            dragItems: [
+              { id: 'na', text: 'Na' },
+              { id: 'cl', text: 'Cl' },
+            ],
+            dropZones: [
+              { id: 'k', title: 'Kim loại' },
+              { id: 'p', title: 'Phi kim' },
+            ],
+          },
+          answerKey: { correctPlacements: { na: 'k', cl: 'p' } },
+          gradingRule: DEFAULT_GRADING_RULE,
+        },
+        { type: 'DRAG_AND_DROP', placements: { na: 'k', cl: 'p' } },
+      );
+      expect(dnd.isCorrect).toBe(true);
+
+      // 7. NUMERICAL_CALCULATION (unit conversion + sigfigs)
+      const numUnit = validateQuestionAnswer(
+        {
+          questionType: 'NUMERICAL_CALCULATION',
+          content: { promptBlocks: [{ type: 'text', text: 'Tính điện áp' }] },
+          answerKey: {
+            numerical: {
+              targetValue: 1.1,
+              acceptedUnit: 'V',
+              unitRequired: true,
+              toleranceAbs: 0.02,
+              significantFigures: 2,
+            },
+          },
+          gradingRule: { ...DEFAULT_GRADING_RULE, partialCreditEnabled: true },
+        },
+        { type: 'NUMERICAL_CALCULATION', rawValue: '1100', unit: 'mV' },
+      );
+      expect(numUnit.isCorrect).toBe(true);
+
+      const numSigMismatch = validateQuestionAnswer(
+        {
+          questionType: 'NUMERICAL_CALCULATION',
+          content: { promptBlocks: [{ type: 'text', text: 'Tính điện áp' }] },
+          answerKey: {
+            numerical: {
+              targetValue: 1.1,
+              acceptedUnit: 'V',
+              unitRequired: true,
+              toleranceAbs: 0.02,
+              significantFigures: 3,
+            },
+          },
+          gradingRule: { ...DEFAULT_GRADING_RULE, partialCreditEnabled: true },
+        },
+        { type: 'NUMERICAL_CALCULATION', rawValue: '1.1', unit: 'V' },
+      );
+      expect(numSigMismatch.isCorrect).toBe(false);
+      expect(numSigMismatch.partialRatio).toBeGreaterThan(0);
+
+      // 8a. EQUATION_COMPLETION (Mathematical AST equivalence without eval)
+      const mathEq = validateQuestionAnswer(
+        {
+          questionType: 'EQUATION_COMPLETION',
+          content: { promptBlocks: [{ type: 'text', text: 'Rút gọn' }], equationMode: 'MATH' },
+          answerKey: {
+            equation: {
+              mode: 'MATH',
+              acceptedExpressions: ['3*x^2 - 6*x'],
+              variables: ['x'],
+            },
+          },
+          gradingRule: DEFAULT_GRADING_RULE,
+        },
+        { type: 'EQUATION_COMPLETION', expression: '3*x*(x - 2)' },
+      );
+      expect(mathEq.isCorrect).toBe(true);
+
+      const unsafeMath = validateQuestionAnswer(
+        {
+          questionType: 'EQUATION_COMPLETION',
+          content: { promptBlocks: [{ type: 'text', text: 'Biểu thức' }], equationMode: 'MATH' },
+          answerKey: {
+            equation: {
+              mode: 'MATH',
+              acceptedExpressions: ['2*x'],
+              variables: ['x'],
+            },
+          },
+          gradingRule: DEFAULT_GRADING_RULE,
+        },
+        { type: 'EQUATION_COMPLETION', expression: 'process.exit(1)' },
+      );
+      expect(unsafeMath.isCorrect).toBe(false);
+
+      // 8b. EQUATION_COMPLETION (Chemical stoichiometry + reduced check)
+      const chemOk = validateQuestionAnswer(
+        {
+          questionType: 'EQUATION_COMPLETION',
+          content: { promptBlocks: [{ type: 'text', text: 'Cân bằng' }], equationMode: 'CHEM' },
+          answerKey: {
+            equation: {
+              mode: 'CHEM',
+              acceptedExpressions: ['Cu + 4HNO3 -> Cu(NO3)2 + 2NO2 + 2H2O'],
+              requireReducedStoichiometry: true,
+            },
+          },
+          gradingRule: DEFAULT_GRADING_RULE,
+        },
+        { type: 'EQUATION_COMPLETION', expression: 'Cu + 4HNO3 -> Cu(NO3)2 + 2NO2 + 2H2O' },
+      );
+      expect(chemOk.isCorrect).toBe(true);
+
+      const chemUnreduced = validateQuestionAnswer(
+        {
+          questionType: 'EQUATION_COMPLETION',
+          content: { promptBlocks: [{ type: 'text', text: 'Cân bằng' }], equationMode: 'CHEM' },
+          answerKey: {
+            equation: {
+              mode: 'CHEM',
+              acceptedExpressions: ['Cu + 4HNO3 -> Cu(NO3)2 + 2NO2 + 2H2O'],
+              requireReducedStoichiometry: true,
+            },
+          },
+          gradingRule: { ...DEFAULT_GRADING_RULE, partialCreditEnabled: true },
+        },
+        { type: 'EQUATION_COMPLETION', expression: '2Cu + 8HNO3 -> 2Cu(NO3)2 + 4NO2 + 4H2O' },
+      );
+      expect(chemUnreduced.isCorrect).toBe(false);
+      expect(chemUnreduced.partialRatio).toBe(0);
+      expect(chemUnreduced.diagnosticCode).toBe('COEFFICIENTS_NOT_REDUCED');
+
+      // 9. IMAGE_BASED
+      const img = validateQuestionAnswer(
+        {
+          questionType: 'IMAGE_BASED',
+          content: {
+            promptBlocks: [{ type: 'text', text: 'Chọn vùng' }],
+            diagram: { kind: 'CHEMISTRY_APPARATUS', title: 'Lab', hotspots: [] },
+          },
+          answerKey: { correctRegionIds: ['hs-1'] },
+          gradingRule: DEFAULT_GRADING_RULE,
+        },
+        { type: 'IMAGE_BASED', selectedRegionIds: ['hs-1'] },
+      );
+      expect(img.isCorrect).toBe(true);
+
+      // 10. GRAPH_INTERPRETATION (coordinate)
+      const graph = validateQuestionAnswer(
+        {
+          questionType: 'GRAPH_INTERPRETATION',
+          content: {
+            promptBlocks: [{ type: 'text', text: 'Đỉnh đồ thị' }],
+            graphAnswerMode: 'COORDINATE',
+            diagram: {
+              kind: 'COORDINATE_GRAPH',
+              title: 'G',
+              xRange: [-5, 5],
+              yRange: [-5, 5],
+            },
+          },
+          answerKey: { graphCoordinate: { x: 2, y: 4, tolerance: 0.5 } },
+          gradingRule: DEFAULT_GRADING_RULE,
+        },
+        { type: 'GRAPH_INTERPRETATION', coordinate: { x: 2.2, y: 4.1 } },
+      );
+      expect(graph.isCorrect).toBe(true);
+
+      // 11. SCIENTIFIC_LABELING
+      const lbl = validateQuestionAnswer(
+        {
+          questionType: 'SCIENTIFIC_LABELING',
+          content: {
+            promptBlocks: [{ type: 'text', text: 'Gắn nhãn' }],
+            diagram: { kind: 'BIOLOGY_CELL', title: 'Cell', hotspots: [] },
+            labelChoices: [
+              { id: 'l1', text: 'Nhân' },
+              { id: 'l2', text: 'Ti thể' },
+            ],
+          },
+          answerKey: { correctLabels: { z1: 'l1', z2: 'l2' } },
+          gradingRule: DEFAULT_GRADING_RULE,
+        },
+        { type: 'SCIENTIFIC_LABELING', labels: { z1: 'l1', z2: 'l2' } },
+      );
+      expect(lbl.isCorrect).toBe(true);
+
+      // 12. SHORT_WRITTEN_ANSWER (keyword rubric + manual review routing)
+      const shortAuto = validateQuestionAnswer(
+        {
+          questionType: 'SHORT_WRITTEN_ANSWER',
+          content: { promptBlocks: [{ type: 'text', text: 'Giải thích' }], maxLength: 400 },
+          answerKey: {
+            shortAnswer: {
+              acceptedAnswers: [],
+              requiredKeywords: ['nhiệt phân', 'nước vôi trong'],
+              manualReviewWhenNoMatch: true,
+            },
+          },
+          gradingRule: DEFAULT_GRADING_RULE,
+        },
+        {
+          type: 'SHORT_WRITTEN_ANSWER',
+          text: 'Nung nóng xảy ra phản ứng nhiệt phân tạo khí làm đục nước vôi trong.',
+        },
+      );
+      expect(shortAuto.isCorrect).toBe(true);
+
+      const shortManual = validateQuestionAnswer(
+        {
+          questionType: 'SHORT_WRITTEN_ANSWER',
+          content: { promptBlocks: [{ type: 'text', text: 'Tự luận' }], maxLength: 500 },
+          answerKey: {
+            shortAnswer: {
+              acceptedAnswers: [],
+              requiredKeywords: ['năng lượng hoạt hóa'],
+              manualReviewWhenNoMatch: true,
+            },
+          },
+          gradingRule: DEFAULT_GRADING_RULE,
+        },
+        {
+          type: 'SHORT_WRITTEN_ANSWER',
+          text: 'Giải thích cơ chế phản ứng theo thuyết va chạm hiệu quả.',
+        },
+      );
+      expect(shortManual.requiresManualReview).toBe(true);
+
+      // ScoringEngine thresholds & P4 reward hook payload
+      expect(resolveLearningStatusFromAccuracy(92)).toBe('MASTERED');
+      expect(resolveLearningStatusFromAccuracy(75)).toBe('COMPLETED');
+      expect(resolveLearningStatusFromAccuracy(40)).toBe('REVIEW_REQUIRED');
+      const scored = scoreQuestionOutcome(mc, DEFAULT_GRADING_RULE);
+      expect(scored.awardedScore).toBe(10);
+      const summary = summarizeSessionScores({
+        lessonId: 'l-1',
+        courseId: 'c-1',
+        sessionId: 's-1',
+        completionSeconds: 60,
+        items: [
+          {
+            isAnswered: true,
+            isCorrect: true,
+            partialRatio: 1,
+            awardedScore: 9,
+            maxScore: 10,
+            manualReviewStatus: 'NONE',
+          },
+          {
+            isAnswered: true,
+            isCorrect: true,
+            partialRatio: 1,
+            awardedScore: 9,
+            maxScore: 10,
+            manualReviewStatus: 'NONE',
+          },
+        ],
+      });
+      expect(summary.accuracyRate).toBe(90);
+      expect(summary.achievedLearningStatus).toBe('MASTERED');
+      expect(summary.p4RewardPayload.mastered).toBe(true);
+    });
+
+    it('seeds all 12 question types across all 4 subjects and isolates answer keys during active sessions', async () => {
+      const typeRows = db
+        .prepare('SELECT DISTINCT question_type FROM questions')
+        .all() as Array<{ question_type: string }>;
+      expect(typeRows.length).toBe(12);
+
+      // Register fresh P3 student
+      const regP3 = await fetch(`${baseUrl}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: 'student.p3@eduquest.vn',
+          password: 'Password123!',
+          displayName: 'Học sinh P3',
+        }),
+      });
+      expect(regP3.status).toBe(201);
+      const { token: studentP3Token } = ((await regP3.json()) as {
+        data: { token: string };
+      }).data;
+
+      // Register second student for cross-user IDOR isolation test
+      const regIntruder = await fetch(`${baseUrl}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: 'intruder.p3@eduquest.vn',
+          password: 'Password123!',
+          displayName: 'Intruder P3',
+        }),
+      });
+      const { token: intruderToken } = ((await regIntruder.json()) as {
+        data: { token: string };
+      }).data;
+
+      // Course detail exposes interactive question counts
+      const courseRes = await fetch(`${baseUrl}/api/courses/hoa-hoc-10-kntt`);
+      const courseDetail = ((await courseRes.json()) as { data: CourseDetailDTO }).data;
+      const lesson1 = courseDetail.units[0].lessons[0];
+      const lesson2 = courseDetail.units[0].lessons[1];
+      expect(lesson1.interactiveQuestionCount ?? 0).toBeGreaterThanOrEqual(4);
+
+      // Locked lesson 2 cannot start interactive session (403 LESSON_LOCKED)
+      const lockedStart = await fetch(`${baseUrl}/api/lessons/${lesson2.id}/sessions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${studentP3Token}`,
+        },
+        body: JSON.stringify({}),
+      });
+      expect(lockedStart.status).toBe(403);
+
+      // Enroll studentP3 and start Lesson 1 session
+      await fetch(`${baseUrl}/api/enrollments`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${studentP3Token}`,
+        },
+        body: JSON.stringify({ courseId: courseDetail.course.id }),
+      });
+
+      const startRes = await fetch(`${baseUrl}/api/lessons/${lesson1.id}/sessions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${studentP3Token}`,
+        },
+        body: JSON.stringify({}),
+      });
+      expect(startRes.status).toBe(201);
+      const startPayload = await startRes.text();
+      // Security assertion: answer keys & explanations must NOT leak before grading!
+      expect(startPayload).not.toContain('"answerKey"');
+      expect(startPayload).not.toContain('"correctOptionId"');
+      expect(startPayload).not.toContain('"explanation"');
+
+      const player = JSON.parse(startPayload).data as InteractiveLessonPlayerDTO;
+      expect(player.items.length).toBeGreaterThanOrEqual(4);
+
+      // Cross-user IDOR: Intruder cannot read studentP3's session
+      const idorGet = await fetch(`${baseUrl}/api/sessions/${player.session.id}`, {
+        headers: { Authorization: `Bearer ${intruderToken}` },
+      });
+      expect(idorGet.status).toBe(403);
+
+      // Autosave & Resume preserves draft answers
+      const item1 = player.items[0];
+      const sampleAns = { type: 'MULTIPLE_CHOICE' as const, selectedOptionId: 'opt-b' };
+      const saveRes = await fetch(`${baseUrl}/api/sessions/${player.session.id}/answer`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${studentP3Token}`,
+        },
+        body: JSON.stringify({
+          activityQuestionId: item1.activityQuestionId,
+          answer: sampleAns,
+          currentQuestionIndex: 1,
+        }),
+      });
+      expect(saveRes.status).toBe(200);
+
+      const resumeRes = await fetch(`${baseUrl}/api/lessons/${lesson1.id}/sessions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${studentP3Token}`,
+        },
+        body: JSON.stringify({}),
+      });
+      const resumed = (await resumeRes.json()).data as InteractiveLessonPlayerDTO;
+      expect(resumed.session.id).toBe(player.session.id);
+      expect(resumed.items[0].savedAnswer).toEqual(sampleAns);
+
+      // Immediate check on practice question returns grading feedback
+      const checkRes = await fetch(`${baseUrl}/api/sessions/${player.session.id}/check`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${studentP3Token}`,
+        },
+        body: JSON.stringify({
+          activityQuestionId: item1.activityQuestionId,
+          answer: sampleAns,
+        }),
+      });
+      expect(checkRes.status).toBe(200);
+
+      // Submit session with partial/unanswered items (<60% -> REVIEW_REQUIRED) + idempotent replay
+      const idempotencyKey = 'submit-key-lesson1-attempt1';
+      const submitFail1 = await fetch(`${baseUrl}/api/sessions/${player.session.id}/submit`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${studentP3Token}`,
+        },
+        body: JSON.stringify({
+          idempotencyKey,
+          completionSeconds: 95,
+        }),
+      });
+      expect(submitFail1.status).toBe(200);
+      const sub1 = (await submitFail1.json()).data as InteractiveLessonPlayerDTO;
+      expect(sub1.result).not.toBeNull();
+      expect(sub1.result!.accuracyRate).toBeLessThan(60);
+      expect(sub1.result!.achievedLearningStatus).toBe('REVIEW_REQUIRED');
+
+      // Duplicate submission with same idempotencyKey returns identical result without double counting
+      const submitReplay = await fetch(`${baseUrl}/api/sessions/${player.session.id}/submit`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${studentP3Token}`,
+        },
+        body: JSON.stringify({ idempotencyKey, completionSeconds: 95 }),
+      });
+      expect(submitReplay.status).toBe(200);
+      const subReplay = (await submitReplay.json()).data as InteractiveLessonPlayerDTO;
+      expect(subReplay.result!.id).toBe(sub1.result!.id);
+    });
+
+    it('enforces immutable QuestionVersion isolation, Admin/Teacher RBAC, and manual review re-scoring', async () => {
+      const adminGoogle = await fetch(`${baseUrl}/api/auth/google`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: 'valid-owner-google-token-1234567890' }),
+      });
+      const adminToken = ((await adminGoogle.json()) as { data: { token: string } }).data.token;
+
+      const regTeacher = await fetch(`${baseUrl}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: 'teacher.p3.cms@eduquest.vn',
+          password: 'Password123!',
+          displayName: 'Giáo viên P3',
+        }),
+      });
+      const regTeacherJson = (await regTeacher.json()) as {
+        data: { user: { id: string }; token: string };
+      };
+      const teacherToken = regTeacherJson.data.token;
+      await fetch(`${baseUrl}/api/admin/users/${regTeacherJson.data.user.id}/role`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ role: 'TEACHER' }),
+      });
+
+      const subjRow = db
+        .prepare("SELECT id FROM subjects WHERE slug = 'hoa-hoc'")
+        .get() as { id: string };
+
+      // Teacher creates a draft question
+      const createQRes = await fetch(`${baseUrl}/api/admin/questions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${teacherToken}`,
+        },
+        body: JSON.stringify({
+          subjectId: subjRow.id,
+          topic: 'Khối lượng mol H2O',
+          difficulty: 'BASIC',
+          questionType: 'MULTIPLE_CHOICE',
+          publicationStatus: 'DRAFT',
+          tags: ['version-test'],
+          content: {
+            promptBlocks: [{ type: 'text', text: 'Khối lượng mol của H2O bằng bao nhiêu?' }],
+            options: [
+              { id: 'v1-a', key: 'A', text: '18 g/mol', blocks: [] },
+              { id: 'v1-b', key: 'B', text: '16 g/mol', blocks: [] },
+            ],
+          },
+          answerKey: { correctOptionId: 'v1-a' },
+          gradingRule: DEFAULT_GRADING_RULE,
+          explanation: {
+            correctFeedback: 'H2O = 2*1 + 16 = 18 g/mol.',
+            incorrectFeedback: 'Tính lại tổng nguyên tử khối.',
+            detailedSteps: [],
+            scientificReference: '',
+            relatedConcepts: [],
+            reviewRecommendation: '',
+          },
+          changeNote: 'Phiên bản đầu',
+        }),
+      });
+      expect(createQRes.status).toBe(201);
+      const { question: createdQ } = ((await createQRes.json()) as {
+        data: { question: { id: string; currentVersionId: string } };
+      }).data;
+
+      // Teacher CANNOT publish question (403)
+      const teacherPubFail = await fetch(
+        `${baseUrl}/api/admin/questions/${createdQ.id}/publication`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${teacherToken}`,
+          },
+          body: JSON.stringify({ targetStatus: 'PUBLISHED' }),
+        },
+      );
+      expect(teacherPubFail.status).toBe(403);
+
+      // Admin CAN publish question
+      const adminPubOk = await fetch(
+        `${baseUrl}/api/admin/questions/${createdQ.id}/publication`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({ targetStatus: 'PUBLISHED' }),
+        },
+      );
+      expect(adminPubOk.status).toBe(200);
+
+      // Create a second manual-review question on mathLesson
+      const mathLesson = db
+        .prepare(
+          `SELECT l.id FROM lessons l
+           INNER JOIN units u ON u.id = l.unit_id
+           INNER JOIN courses c ON c.id = u.course_id
+           WHERE c.slug = 'toan-thpt-nen-tang' ORDER BY u.sort_order ASC, l.sort_order ASC LIMIT 1`,
+        )
+        .get() as { id: string };
+
+      const manualQRes = await fetch(`${baseUrl}/api/admin/questions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          subjectId: subjRow.id,
+          topic: 'Mệnh đề đảo',
+          difficulty: 'APPLICATION',
+          questionType: 'SHORT_WRITTEN_ANSWER',
+          publicationStatus: 'PUBLISHED',
+          tags: ['manual-review'],
+          content: {
+            promptBlocks: [{ type: 'text', text: 'Giải thích ý nghĩa hình học của mệnh đề đảo.' }],
+            maxLength: 500,
+          },
+          answerKey: {
+            shortAnswer: {
+              acceptedAnswers: [],
+              requiredKeywords: ['từ khóa không có trong bài'],
+              manualReviewWhenNoMatch: true,
+            },
+          },
+          gradingRule: DEFAULT_GRADING_RULE,
+          explanation: {
+            correctFeedback: 'Lập luận chặt chẽ.',
+            incorrectFeedback: 'Cần nêu rõ điều kiện cần và đủ.',
+            detailedSteps: [],
+            scientificReference: '',
+            relatedConcepts: [],
+            reviewRecommendation: '',
+          },
+          changeNote: 'Tạo câu tự luận chấm tay',
+        }),
+      });
+      const { question: manualQ } = ((await manualQRes.json()) as {
+        data: { question: { id: string } };
+      }).data;
+
+      // Create POST_SUBMIT checkpoint activity on mathLesson
+      const actRes = await fetch(`${baseUrl}/api/admin/lesson-activities`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          lessonId: mathLesson.id,
+          title: 'Kiểm thử phiên bản & chấm tự luận',
+          activityType: 'CHECKPOINT',
+          feedbackMode: 'POST_SUBMIT',
+          instructions: [],
+          sortOrder: 9,
+          estimatedMinutes: 10,
+          publicationStatus: 'PUBLISHED',
+        }),
+      });
+      expect(actRes.status).toBe(201);
+      const { activity: customAct } = ((await actRes.json()) as {
+        data: { activity: { id: string } };
+      }).data;
+
+      await fetch(`${baseUrl}/api/admin/lesson-activities/${customAct.id}/questions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ questionId: createdQ.id, sortOrder: 1, isRequired: true }),
+      });
+      await fetch(`${baseUrl}/api/admin/lesson-activities/${customAct.id}/questions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ questionId: manualQ.id, sortOrder: 2, isRequired: true }),
+      });
+
+      // Student starts session pinned to v1 of createdQ (replace existing mathLesson activities in session via forceNew)
+      const regStu = await fetch(`${baseUrl}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: 'student.version@eduquest.vn',
+          password: 'Password123!',
+          displayName: 'Học sinh Version',
+        }),
+      });
+      const stuToken = ((await regStu.json()) as { data: { token: string } }).data.token;
+
+      const sRes = await fetch(`${baseUrl}/api/lessons/${mathLesson.id}/sessions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${stuToken}`,
+        },
+        body: JSON.stringify({ forceNew: true }),
+      });
+      const vPlayer = (await sRes.json()).data as InteractiveLessonPlayerDTO;
+
+      // Update createdQ to v2 (changing correct answer to v1-b) WHILE session is active
+      await fetch(`${baseUrl}/api/admin/questions/${createdQ.id}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          answerKey: { correctOptionId: 'v1-b' },
+          changeNote: 'Đổi đáp án v2',
+        }),
+      });
+
+      const v1Item = vPlayer.items.find((it) => it.question.id === createdQ.id)!;
+      const manItem = vPlayer.items.find((it) => it.question.id === manualQ.id)!;
+      expect(v1Item).toBeDefined();
+      expect(manItem).toBeDefined();
+
+      // Save v1's correct answer ('v1-a') and manual essay answer
+      await fetch(`${baseUrl}/api/sessions/${vPlayer.session.id}/answer`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${stuToken}`,
+        },
+        body: JSON.stringify({
+          activityQuestionId: v1Item.activityQuestionId,
+          answer: { type: 'MULTIPLE_CHOICE', selectedOptionId: 'v1-a' },
+        }),
+      });
+      await fetch(`${baseUrl}/api/sessions/${vPlayer.session.id}/answer`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${stuToken}`,
+        },
+        body: JSON.stringify({
+          activityQuestionId: manItem.activityQuestionId,
+          answer: {
+            type: 'SHORT_WRITTEN_ANSWER',
+            text: 'Mệnh đề đảo đảo ngược giả thiết và kết luận của mệnh đề ban đầu.',
+          },
+        }),
+      });
+
+      const vSubmitRes = await fetch(`${baseUrl}/api/sessions/${vPlayer.session.id}/submit`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${stuToken}`,
+        },
+        body: JSON.stringify({
+          idempotencyKey: 'version-isolation-test',
+          completionSeconds: 120,
+        }),
+      });
+      const vSubmitted = (await vSubmitRes.json()).data as InteractiveLessonPlayerDTO;
+      const v1Outcome = vSubmitted.items.find(
+        (it) => it.activityQuestionId === v1Item.activityQuestionId,
+      )!.gradingResult!;
+      // Graded strictly against pinned v1 even though question is now v2!
+      expect(v1Outcome.isCorrect).toBe(true);
+      expect(vSubmitted.result!.hasPendingManualReview).toBe(true);
+
+      // Teacher fetches manual review queue and grades the short written answer with full 10 points
+      const qQueueRes = await fetch(`${baseUrl}/api/admin/manual-reviews`, {
+        headers: { Authorization: `Bearer ${teacherToken}` },
+      });
+      const { reviews } = ((await qQueueRes.json()) as {
+        data: { reviews: Array<{ gradingResultId: string; sessionId: string }> };
+      }).data;
+      const targetRev = reviews.find((r) => r.sessionId === vPlayer.session.id);
+      expect(targetRev).toBeDefined();
+
+      const gradeRes = await fetch(
+        `${baseUrl}/api/admin/manual-reviews/${targetRev!.gradingResultId}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${teacherToken}`,
+          },
+          body: JSON.stringify({
+            awardedScore: 10,
+            teacherComment: 'Lập luận chặt chẽ, đạt điểm tối đa.',
+          }),
+        },
+      );
+      expect(gradeRes.status).toBe(200);
+      const graded = ((await gradeRes.json()) as {
+        data: {
+          gradingResult: { manualReviewStatus: string; awardedScore: number };
+          sessionResult: { hasPendingManualReview: boolean };
+        };
+      }).data;
+      expect(graded.gradingResult.manualReviewStatus).toBe('GRADED');
+      expect(graded.gradingResult.awardedScore).toBe(10);
+      expect(graded.sessionResult.hasPendingManualReview).toBe(false);
+    });
+
+    it('renders ScienceContentRenderer, QuestionRenderer, and FeedbackPanel safely via SSR', () => {
+      const scienceHtml = renderToStaticMarkup(
+        React.createElement(ScienceContentRenderer, {
+          blocks: [
+            { type: 'text', text: 'Cân bằng nhiệt động học:' },
+            { type: 'math', latex: 'E = mc^2', display: true },
+            { type: 'chemistry', expression: '2H2 + O2 -> 2H2O' },
+            { type: 'quantity', symbol: 'P', value: '101.3', unit: 'kPa' },
+          ],
+        }),
+      );
+      expect(scienceHtml).toContain('katex');
+      expect(scienceHtml).toContain('101.3');
+      expect(scienceHtml).toContain('kPa');
+
+      const sampleOutcome = validateQuestionAnswer(
+        {
+          questionType: 'NUMERICAL_CALCULATION',
+          content: { promptBlocks: [{ type: 'text', text: 'Tính' }] },
+          answerKey: { numerical: { targetValue: 10 } },
+          gradingRule: DEFAULT_GRADING_RULE,
+        },
+        { type: 'NUMERICAL_CALCULATION', rawValue: '10' },
+      );
+      const sampleScore = scoreQuestionOutcome(sampleOutcome, DEFAULT_GRADING_RULE);
+      const feedbackHtml = renderToStaticMarkup(
+        React.createElement(FeedbackPanel, {
+          result: {
+            id: 'gr-1',
+            sessionId: 's-1',
+            sessionAnswerId: 'sa-1',
+            activityQuestionId: 'aq-1',
+            questionId: 'q-1',
+            questionVersionId: 'qv-1',
+            isCorrect: true,
+            partialRatio: 1,
+            awardedScore: 10,
+            maxScore: 10,
+            manualReviewStatus: 'NONE',
+            diagnosticCode: sampleOutcome.diagnosticCode,
+            diagnosticMessage: sampleOutcome.diagnosticMessage,
+            feedback: buildQuestionFeedback(
+              {
+                correctFeedback: 'Chính xác tuyệt đối!',
+                incorrectFeedback: 'Chưa chính xác.',
+                detailedSteps: [{ type: 'text', text: 'Áp dụng công thức chuẩn xác.' }],
+                scientificReference: 'SGK KNTT',
+                relatedConcepts: [],
+                reviewRecommendation: '',
+              },
+              sampleOutcome,
+              sampleScore,
+            ),
+            gradedAt: new Date().toISOString(),
+          },
+        }),
+      );
+      expect(feedbackHtml).toContain('Chính xác tuyệt đối!');
+
+      const mcQuestionHtml = renderToStaticMarkup(
+        React.createElement(QuestionRenderer, {
+          questionNumber: 1,
+          totalQuestions: 5,
+          question: {
+            id: 'q-ssr',
+            subjectId: 'sub-1',
+            topic: 'Cấu tạo nguyên tử',
+            difficulty: 'BASIC',
+            questionType: 'MULTIPLE_CHOICE',
+            publicationStatus: 'PUBLISHED',
+            currentVersion: 1,
+            currentVersionId: 'qv-ssr',
+            tags: [],
+            content: {
+              promptBlocks: [
+                { type: 'text', text: 'Hạt mang điện tích dương trong hạt nhân là gì?' },
+              ],
+              options: [
+                { id: 'p', key: 'A', text: 'Proton', blocks: [] },
+                { id: 'n', key: 'B', text: 'Neutron', blocks: [] },
+              ],
+            } as QuestionContentPayload,
+            gradingRule: DEFAULT_GRADING_RULE,
+            createdByUserId: null,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+          value: null,
+          onChange: () => {},
+        }),
+      );
+      expect(mcQuestionHtml).toContain('Proton');
+      expect(mcQuestionHtml).toContain('Neutron');
+    });
+  });
 });
+

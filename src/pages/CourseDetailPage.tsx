@@ -497,6 +497,10 @@ export function CourseDetailPage({ slug, navigate }: CourseDetailPageProps) {
         onRecordAttempt={(lessonId, status, estimatedMinutes) =>
           void handleRecordAttempt(lessonId, status, estimatedMinutes)
         }
+        onStartInteractiveLesson={(lessonId) => {
+          setDrawerOpen(false);
+          navigate(`/lessons/${lessonId}/play`);
+        }}
       />
     </div>
   );

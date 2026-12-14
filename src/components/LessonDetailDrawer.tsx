@@ -30,6 +30,7 @@ interface LessonDetailDrawerProps {
   isBusy: boolean;
   onNavigateLogin: () => void;
   onRecordAttempt: (lessonId: string, status: 'STARTED' | 'COMPLETED', estimatedMinutes: number) => void;
+  onStartInteractiveLesson?: (lessonId: string) => void;
 }
 
 const ACTIVITY_TYPE_LABELS: Record<ActivityOutlineItem['activityType'], string> = {
@@ -48,6 +49,7 @@ export function LessonDetailDrawer({
   isBusy,
   onNavigateLogin,
   onRecordAttempt,
+  onStartInteractiveLesson,
 }: LessonDetailDrawerProps) {
   useEffect(() => {
     if (!open) return;
@@ -88,9 +90,15 @@ export function LessonDetailDrawer({
     })) ??
     [];
 
-  const isCheckpoint =
-    !lesson && (node?.nodeType === 'CHECKPOINT' || node?.nodeType === 'CHAPTER_ASSESSMENT');
   const targetLessonId = lesson?.id ?? node?.lessonId ?? null;
+  const interactiveQuestionCount = lesson?.interactiveQuestionCount ?? 0;
+  const interactiveActivityCount = lesson?.interactiveActivityCount ?? 0;
+  const hasInteractive = Boolean(
+    targetLessonId && interactiveQuestionCount > 0 && onStartInteractiveLesson,
+  );
+  const isCheckpointOnly =
+    !targetLessonId &&
+    (node?.nodeType === 'CHECKPOINT' || node?.nodeType === 'CHAPTER_ASSESSMENT');
 
   const renderStatusIcon = () => {
     switch (status) {
@@ -158,11 +166,31 @@ export function LessonDetailDrawer({
                   {unlockReason || 'Bài học này đang được bảo vệ bởi điều kiện tiên quyết ở máy chủ.'}
                 </p>
               )}
-              {isCheckpoint && !isLocked && (
-                <p className="text-slate-600 dark:text-slate-400">
-                  Mốc kiểm tra đã mở khóa thành công. Phần đánh giá tương tác chi tiết sẽ được kích hoạt trong P3.
-                </p>
-              )}
+              {node &&
+                (node.nodeType === 'CHECKPOINT' || node.nodeType === 'CHAPTER_ASSESSMENT') &&
+                !isLocked && (
+                  <p className="text-slate-600 dark:text-slate-400">
+                    {hasInteractive
+                      ? `Mốc kiểm tra đã mở khóa (${interactiveQuestionCount} câu hỏi). Chế độ chấm điểm sau khi nộp bài đang sẵn sàng.`
+                      : 'Mốc kiểm tra đã mở khóa thành công.'}
+                  </p>
+                )}
+              {hasInteractive &&
+                node?.nodeType !== 'CHECKPOINT' &&
+                node?.nodeType !== 'CHAPTER_ASSESSMENT' &&
+                !isLocked && (
+                  <p className="text-slate-600 dark:text-slate-400">
+                    Bài học tương tác gồm{' '}
+                    <span className="font-mono tabular-nums font-medium">
+                      {interactiveActivityCount}
+                    </span>{' '}
+                    hoạt động và{' '}
+                    <span className="font-mono tabular-nums font-medium">
+                      {interactiveQuestionCount}
+                    </span>{' '}
+                    câu hỏi khoa học. Hoàn thành đạt 60%+ · Thành thạo đạt 90%+.
+                  </p>
+                )}
             </div>
           </div>
 
@@ -253,7 +281,7 @@ export function LessonDetailDrawer({
 
         {/* Footer Actions */}
         <div className="border-t border-slate-200 bg-slate-50/70 px-6 py-4 dark:border-slate-800 dark:bg-slate-900/60">
-          {isCheckpoint ? (
+          {isCheckpointOnly ? (
             <div className="flex items-center justify-between gap-3">
               <span className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
                 <Flag className="h-4 w-4" />
@@ -275,6 +303,23 @@ export function LessonDetailDrawer({
               </span>
               <Button variant="outline" onClick={onClose}>
                 Quay lại lộ trình
+              </Button>
+            </div>
+          ) : hasInteractive && targetLessonId && onStartInteractiveLesson ? (
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <Button
+                className="flex-1"
+                disabled={isBusy}
+                onClick={() => onStartInteractiveLesson(targetLessonId)}
+              >
+                <PlayCircle className="h-4 w-4" />
+                {status === 'COMPLETED' || status === 'MASTERED'
+                  ? 'Làm lại bài học tương tác'
+                  : status === 'IN_PROGRESS'
+                    ? 'Tiếp tục bài học tương tác'
+                    : status === 'REVIEW_REQUIRED'
+                      ? 'Ôn tập lại bài học tương tác'
+                      : 'Bắt đầu bài học tương tác'}
               </Button>
             </div>
           ) : targetLessonId ? (

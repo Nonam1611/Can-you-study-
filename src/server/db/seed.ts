@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import type { ActivityOutlineItem, CourseDifficulty } from '../../shared/types.ts';
 import type { EduQuestDatabase } from './database.ts';
+import { seedP3QuestionBankAndActivities } from './seedP3.ts';
+import { seedP4Gamification } from './seedP4.ts';
 
 interface SeedLesson {
   slug: string;
@@ -827,6 +829,10 @@ export function seedCurriculumIfEmpty(db: EduQuestDatabase): void {
 
   // Always ensure P2 metadata, tags, requirements & Learning Paths exist (safe for upgraded P1 DBs)
   seedP2LearningPathsAndMetadata(db);
+  // Always ensure P3 interactive question bank & lesson activities exist (safe for upgraded P1/P2 DBs)
+  seedP3QuestionBankAndActivities(db);
+  // Always ensure P4 gamification policy, levels, achievements, and reward shop exist
+  seedP4Gamification(db);
 }
 
 export function seedP2LearningPathsAndMetadata(db: EduQuestDatabase): void {

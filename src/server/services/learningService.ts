@@ -1,6 +1,7 @@
 import type {
   AttemptStatus,
   EnrollmentDTO,
+  GamificationEventOutcomeDTO,
   LessonAttemptDTO,
   UserProgressDTO,
 } from '../../shared/types.ts';
@@ -8,21 +9,25 @@ import { AppError } from '../middleware/errorHandler.ts';
 import { CurriculumRepository } from '../repositories/curriculumRepository.ts';
 import { LearningPathRepository } from '../repositories/learningPathRepository.ts';
 import { LearningRepository } from '../repositories/learningRepository.ts';
+import type { GamificationEventProcessor } from './gamification/gamificationEventProcessor.ts';
 import { evaluateLessonStates } from './learningPathEngine.ts';
 
 export class LearningService {
   private readonly curriculumRepo: CurriculumRepository;
   private readonly learningRepo: LearningRepository;
   private readonly pathRepo: LearningPathRepository;
+  private readonly eventProcessor?: GamificationEventProcessor;
 
   constructor(
     curriculumRepo: CurriculumRepository,
     learningRepo: LearningRepository,
     pathRepo: LearningPathRepository,
+    eventProcessor?: GamificationEventProcessor,
   ) {
     this.curriculumRepo = curriculumRepo;
     this.learningRepo = learningRepo;
     this.pathRepo = pathRepo;
+    this.eventProcessor = eventProcessor;
   }
 
   enrollUserInCourse(userId: string, courseId: string): EnrollmentDTO {
@@ -121,6 +126,7 @@ export class LearningService {
     attempt: LessonAttemptDTO;
     progress: UserProgressDTO;
     enrollment: EnrollmentDTO;
+    gamificationOutcome?: GamificationEventOutcomeDTO | null;
   } {
     const found = this.curriculumRepo.findLessonWithCourse(lessonId);
     if (!found || found.lesson.publicationStatus !== 'PUBLISHED') {
@@ -172,7 +178,8 @@ export class LearningService {
       );
     }
 
-    return this.learningRepo.recordAttemptAndUpdateProgress({
+    const previousStatus = progressByLesson.get(lessonId)?.status ?? null;
+    const result = this.learningRepo.recordAttemptAndUpdateProgress({
       userId,
       lessonId,
       courseId: found.courseId,
@@ -180,5 +187,21 @@ export class LearningService {
       status: input.status,
       durationSeconds: input.durationSeconds,
     });
+
+    let gamificationOutcome: GamificationEventOutcomeDTO | null = null;
+    if (this.eventProcessor && input.status === 'COMPLETED') {
+      gamificationOutcome = this.eventProcessor.processSimpleAttemptCompleted({
+        userId,
+        lessonId,
+        courseId: found.courseId,
+        attemptId: result.attempt.id,
+        previousStatus,
+      });
+    }
+
+    return {
+      ...result,
+      gamificationOutcome,
+    };
   }
 }

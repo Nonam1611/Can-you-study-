@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, BookOpen, CheckCircle2, Clock } from 'lucide-react';
+import { ArrowRight, BookOpen, CheckCircle2, Clock, Coins, Flame, Heart, Sparkles } from 'lucide-react';
 import { SubjectIcon, SubjectVisual } from '../components/SubjectVisual.tsx';
 import { Button } from '../components/ui/button.tsx';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card.tsx';
@@ -11,7 +11,13 @@ import {
   resolveSubjectVisual,
   ROLE_LABELS,
 } from '../lib/subjectAssets.ts';
-import type { CourseDTO, EnrollmentDTO, LessonAttemptDTO, SubjectDTO } from '../shared/types.ts';
+import type {
+  CourseDTO,
+  EnrollmentDTO,
+  GamificationSummaryDTO,
+  LessonAttemptDTO,
+  SubjectDTO,
+} from '../shared/types.ts';
 
 interface HomeDashboardPageProps {
   navigate: (path: string) => void;
@@ -31,6 +37,7 @@ export function HomeDashboardPage({ navigate }: HomeDashboardPageProps) {
   const [subjects, setSubjects] = useState<SubjectDTO[]>([]);
   const [featuredCourses, setFeaturedCourses] = useState<CourseDTO[]>([]);
   const [overview, setOverview] = useState<ProgressOverview | null>(null);
+  const [gamification, setGamification] = useState<GamificationSummaryDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -49,11 +56,18 @@ export function HomeDashboardPage({ navigate }: HomeDashboardPageProps) {
         setFeaturedCourses(courseRes.courses.slice(0, 6));
 
         if (user) {
-          const progRes = await apiRequest<ProgressOverview>('/api/progress');
+          const [progRes, gamiRes] = await Promise.all([
+            apiRequest<ProgressOverview>('/api/progress'),
+            apiRequest<{ summary: GamificationSummaryDTO }>('/api/gamification/summary').catch(
+              () => null,
+            ),
+          ]);
           if (!active) return;
           setOverview(progRes);
+          setGamification(gamiRes?.summary ?? null);
         } else {
           setOverview(null);
+          setGamification(null);
         }
       } catch {
         if (active) setError('Không thể tải dữ liệu bảng điều khiển.');
@@ -143,6 +157,63 @@ export function HomeDashboardPage({ navigate }: HomeDashboardPageProps) {
               <ArrowRight className="h-4 w-4" />
             </Button>
           </div>
+
+          {/* P4 Gamification Quick Strip */}
+          {gamification && (
+            <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3 dark:border-slate-800">
+                <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Cấp {gamification.level.currentLevel} · {gamification.level.levelTitle}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => navigate('/gamification')}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:text-sky-800 dark:text-cyan-300 dark:hover:text-cyan-200 cursor-pointer"
+                >
+                  Trung tâm Thành tích &amp; Cửa hàng
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-4 sm:grid-cols-4">
+                <div className="flex items-center gap-2.5">
+                  <Sparkles className="h-4 w-4 shrink-0 text-sky-600 dark:text-cyan-400" />
+                  <div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Kinh nghiệm</p>
+                    <p className="font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-white">
+                      {gamification.totalXp} XP
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <Flame className="h-4 w-4 shrink-0 text-amber-500" />
+                  <div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Chuỗi ngày</p>
+                    <p className="font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-white">
+                      {gamification.streak.currentStreak} ngày · {gamification.streak.streakFreezeCount} băng
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <Heart className="h-4 w-4 shrink-0 text-rose-500" />
+                  <div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Tim học tập</p>
+                    <p className="font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-white">
+                      {gamification.hearts.currentHearts}/{gamification.hearts.maxHearts} tim
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <Coins className="h-4 w-4 shrink-0 text-amber-500" />
+                  <div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Xu &amp; Huy hiệu</p>
+                    <p className="font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-white">
+                      {gamification.coinBalance} Xu · {gamification.unlockedAchievementCount} huy hiệu
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* 3-Metric Real Progress Strip */}
           <div className="grid gap-4 sm:grid-cols-3">

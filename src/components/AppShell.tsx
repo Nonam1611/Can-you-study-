@@ -21,6 +21,7 @@ export function AppShell({ currentPath, navigate, children }: AppShellProps) {
   const navItems = [
     { label: 'Tổng quan', path: '/' },
     { label: 'Môn học', path: '/subjects' },
+    ...(user ? [{ label: 'Thành tích', path: '/gamification' }] : []),
     ...(user ? [{ label: 'Hồ sơ', path: '/profile' }] : []),
     ...(isStaff ? [{ label: 'Quản trị', path: '/admin' }] : []),
   ];
